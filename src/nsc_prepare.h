@@ -28,8 +28,8 @@ public:
   /// game 为 "NSC"/"NS4"。
   static QString moddingApiPrefix(const QString& game);
 
-  /// 就地展开 mod 根目录里未解开的归档（.nsc/.ensc/.zip/...），
-  /// 最多 3 轮，展开后删壳体。返回被展开的归档文件名。
+  /// 就地展开 mod 内任意层级（<=4 层）未解开的归档（.nsc/.ensc/.zip/...），
+  /// 展开到归档所在目录，最多 3 轮，展开后删壳体。返回被展开的归档相对路径。
   /// 复用 nsc::Archive::extract；每轮展开后跑一次布局归一化。
   static QStringList expandNested(const QString& modDir,
                                   const QString& backupRoot);

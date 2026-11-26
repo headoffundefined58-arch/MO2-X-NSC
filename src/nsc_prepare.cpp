@@ -32,6 +32,33 @@ bool rootMapped(const QString& name)
   return kRootMapped.contains(name, Qt::CaseInsensitive);
 }
 
+// 归档展开用的临时目录前缀；扫描时必须跳过，否则上一轮残留会被重复展开。
+const QString kExpandPrefix = QStringLiteral("__nsc_expand_");
+
+/// 递归收集 mod 内任意层级（<=4 层）的归档。
+/// 背景：MO2 只解最外层 zip，个别包（如 Tsunade Byakugou Face）解出来是
+/// <mod根>/<头文件夹>/<同名>.nsc —— 旧实现只扫 mod 根的直接文件，完全看不到它，
+/// onInstallationEnd 和 before-run 都空转，游戏自然读不到任何资产。
+void collectArchives(const QString& dir, int depth, QStringList& arcs)
+{
+  if (depth > 4) {
+    return;
+  }
+  const QString name = QFileInfo(dir).fileName();
+  if (skipDir(name) || name.startsWith(kExpandPrefix)) {
+    return;
+  }
+  const QFileInfoList entries = QDir(dir).entryInfoList(
+      QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden, QDir::Name);
+  for (const QFileInfo& e : entries) {
+    if (e.isDir()) {
+      collectArchives(e.absoluteFilePath(), depth + 1, arcs);
+    } else if (Archive::isArchive(e.fileName())) {
+      arcs.append(e.absoluteFilePath());
+    }
+  }
+}
+
 /// 该目录是否是 data_win32 布局标记（mod 用整树映射）。
 bool isDataWin32Layout(const QString& modDir)
 {
@@ -137,21 +164,18 @@ QStringList Prepare::expandNested(const QString& modDir,
   QStringList done;
   for (int round = 0; round < 3; ++round) {
     QStringList arcs;
-    const QFileInfoList entries = QDir(modDir).entryInfoList(
-        QDir::Files | QDir::NoDotAndDotDot, QDir::Name);
-    for (const QFileInfo& e : entries) {
-      if (Archive::isArchive(e.fileName())) {
-        arcs.append(e.absoluteFilePath());
-      }
-    }
+    collectArchives(modDir, 0, arcs);
     if (arcs.isEmpty()) {
       break;
     }
 
     bool anyOk = false;
     for (const QString& arc : arcs) {
-      // 展开到一个临时子目录，避免归档内的相对路径直接砸在 mod 根上产生冲突。
-      const QString tmp = modDir + QStringLiteral("/__nsc_expand_") +
+      // 归档在哪一层，就展开到那一层（不能一律提到 mod 根：
+      // 头文件夹里的 .nsc 解出来的 Resources/Models 必须与同层的
+      // mod_config.ini 待在一起，随后由 Layout::normalizeOne 统一剥壳）。
+      const QString parent = QFileInfo(arc).absolutePath();
+      const QString tmp = parent + QLatin1Char('/') + kExpandPrefix +
                           QFileInfo(arc).completeBaseName();
       QString err;
       if (!Archive::extract(arc, tmp, nullptr, &err)) {
@@ -159,12 +183,11 @@ QStringList Prepare::expandNested(const QString& modDir,
         QDir(tmp).removeRecursively();
         continue;
       }
-      // 把展开结果并入 mod 根（nsc::Layout 的合并逻辑），然后删壳体与临时目录。
+      // 把展开结果并入归档所在目录，然后删壳体与临时目录。
       Layout::normalizeOne(tmp, backupRoot);
-      // 临时目录内容上移一层到 modDir。
       for (const QFileInfo& e : QDir(tmp).entryInfoList(
                QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
-        const QString target = modDir + QLatin1Char('/') + e.fileName();
+        const QString target = parent + QLatin1Char('/') + e.fileName();
         if (e.isDir()) {
           if (QFileInfo(target).isDir()) {
             // 目录合并：逐个文件搬，同名留大的。
@@ -196,7 +219,7 @@ QStringList Prepare::expandNested(const QString& modDir,
       }
       QDir(tmp).removeRecursively();
       QFile::remove(arc);
-      done.append(QFileInfo(arc).fileName());
+      done.append(QDir(modDir).relativeFilePath(arc));
       anyOk = true;
     }
     if (!anyOk) {
