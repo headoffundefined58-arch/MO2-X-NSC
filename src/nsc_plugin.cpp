@@ -27,6 +27,7 @@
 #include "nsc_payload.h"
 #include "nsc_merge.h"
 #include "nsc_meta.h"
+#include "nsc_gallery.h"
 #include "versioninfo.h"
 
 namespace {
@@ -93,6 +94,39 @@ QString NscInstaller::name() const
   return QStringLiteral("NscInstaller");
 }
 
+// --- IPluginTool：右上角工具栏按钮，弹出「NSC 模组画廊」 ---
+QString NscInstaller::displayName() const
+{
+  return QStringLiteral("NSC 模组画廊");
+}
+
+QString NscInstaller::tooltip() const
+{
+  return QStringLiteral("查看启用 NSC 模组的封面、作者、版本与介绍");
+}
+
+QIcon NscInstaller::icon() const
+{
+  const QString iconPath = QCoreApplication::applicationDirPath() +
+                           QStringLiteral("/plugins/nsc_icon.png");
+  if (QFileInfo::exists(iconPath)) {
+    return QIcon(iconPath);
+  }
+  return QIcon();
+}
+
+void NscInstaller::display() const
+{
+  if (!m_Organizer) {
+    return;
+  }
+  const QString modsDir = m_Organizer->basePath() + QStringLiteral("/mods");
+  const QString modlist = m_Organizer->basePath() + QStringLiteral("/profiles/") +
+                          m_Organizer->profileName() + QStringLiteral("/modlist.txt");
+  NscGalleryDialog dlg(modsDir, modlist, m_parentWidget);
+  dlg.exec();
+}
+
 QString NscInstaller::author() const
 {
   return QStringLiteral("Icarus");
@@ -108,7 +142,7 @@ QString NscInstaller::description() const
 
 MOBase::VersionInfo NscInstaller::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("1.4.0"));
+  return MOBase::VersionInfo(QStringLiteral("2.0.0"));
 }
 
 QList<MOBase::PluginSetting> NscInstaller::settings() const
