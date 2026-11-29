@@ -1,14 +1,17 @@
 #include "nsc_gallery_plugin.h"
 
-#include <QCoreApplication>
+#include <QAction>
 #include <QDockWidget>
-#include <QFileInfo>
 #include <QMainWindow>
+#include <QMenu>
+#include <QMenuBar>
+#include <QTimer>
+#include <QWidget>
 
 #include "nsc_gallery.h"
 
 NscGalleryPlugin::NscGalleryPlugin([[maybe_unused]] QObject* parent)
-    : MOBase::IPluginTool(), m_Organizer(nullptr), m_parentWidget(nullptr)
+    : MOBase::IPlugin(), m_Organizer(nullptr)
 {
 }
 
@@ -18,8 +21,7 @@ bool NscGalleryPlugin::init(MOBase::IOrganizer* organizer)
   if (!m_Organizer) {
     return false;
   }
-  // UI 就绪后 MO2 会把主窗口交给我们：在这里把面板挂进右侧 dock 区，
-  // 效果等同「画廊做进右边的内容」，而不是弹窗。
+  // UI 就绪后把横条挂到主窗口顶部（主工具栏下方）。
   m_Organizer->onUserInterfaceInitialized(
       [this](QMainWindow* window) { attachToMainWindow(window); });
   return true;
@@ -32,31 +34,57 @@ void NscGalleryPlugin::attachToMainWindow(QMainWindow* window)
   }
   m_dock = new QDockWidget(QStringLiteral("NSC 模组画廊"), window);
   m_dock->setObjectName(QStringLiteral("nscGalleryDock"));
-  m_dock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
-  m_dock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable |
-                      QDockWidget::DockWidgetClosable);
+  m_dock->setAllowedAreas(Qt::TopDockWidgetArea);
+  // 固定区域：不可浮动、不可拖动、不可关闭（显隐只走「视图」菜单）。
+  m_dock->setFeatures(QDockWidget::NoDockWidgetFeatures);
+  m_dock->setFloating(false);
+
+  auto* emptyTitle = new QWidget(m_dock);
+  emptyTitle->setFixedHeight(0);
+  m_dock->setTitleBarWidget(emptyTitle);
 
   m_panel = new NscGalleryPanel(m_Organizer, m_dock);
   m_dock->setWidget(m_panel);
-  m_dock->setMinimumWidth(320);
+  m_dock->setMinimumHeight(152);
+  m_dock->setMaximumHeight(186);
 
-  window->addDockWidget(Qt::RightDockWidgetArea, m_dock);
+  window->addDockWidget(Qt::TopDockWidgetArea, m_dock);
   m_dock->show();
+
+  hookViewMenu(window);
 }
 
-void NscGalleryPlugin::ensurePanel()
+void NscGalleryPlugin::hookViewMenu(QMainWindow* window)
 {
-  if (!m_Organizer) {
+  if (!window || !m_dock || m_toggle) {
     return;
   }
-  if (!m_dock) {
-    // onUserInterfaceInitialized 尚未触发（极少数启动时序）时，退化为用父窗口兜底。
-    if (auto* mw = qobject_cast<QMainWindow*>(m_parentWidget)) {
-      attachToMainWindow(mw);
-    } else if (m_parentWidget) {
-      attachToMainWindow(qobject_cast<QMainWindow*>(m_parentWidget->window()));
+  QMenuBar* mb = window->menuBar();
+  if (!mb) {
+    return;
+  }
+  QMenu* view = nullptr;
+  for (QAction* a : mb->actions()) {
+    QMenu* m = a->menu();
+    if (!m) {
+      continue;
+    }
+    const QString obj = m->objectName().toLower();
+    const QString t = m->title().toLower();
+    if (obj.contains(QStringLiteral("view")) ||
+        t.contains(QStringLiteral("view")) ||
+        t.contains(QStringLiteral("视图"))) {
+      view = m;
+      break;
     }
   }
+  if (!view) {
+    return;
+  }
+  m_toggle = m_dock->toggleViewAction();
+  m_toggle->setText(QStringLiteral("NSC 模组画廊"));
+  m_toggle->setChecked(true);
+  view->addAction(m_toggle);
 }
 
 QString NscGalleryPlugin::name() const
@@ -72,50 +100,19 @@ QString NscGalleryPlugin::author() const
 QString NscGalleryPlugin::description() const
 {
   return QStringLiteral(
-      "Embeds an NSC mod gallery panel in the right side of the MO2 main window: "
-      "cover art (mod_icon.png / thumbnail.png) plus author, version and "
-      "description from mod_config.ini / meta.ini for every enabled mod.");
+      "Adds a fixed gallery strip under the main toolbar of the MO2 main window: "
+      "cover art (mod_icon.png / thumbnail.png) plus author, version and description "
+      "from mod_config.ini for every enabled mod. The cover and mod_config.ini are "
+      "harvested into plugins/nsc_gallery_cache and removed from the mod folder. "
+      "Toggle the strip from the View menu.");
 }
 
 MOBase::VersionInfo NscGalleryPlugin::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("1.1.0"));
+  return MOBase::VersionInfo(QStringLiteral("1.2.0"));
 }
 
 QList<MOBase::PluginSetting> NscGalleryPlugin::settings() const
 {
   return {};
-}
-
-QString NscGalleryPlugin::displayName() const
-{
-  return QStringLiteral("NSC 模组画廊");
-}
-
-QString NscGalleryPlugin::tooltip() const
-{
-  return QStringLiteral("显示/隐藏右侧的 NSC 模组画廊面板");
-}
-
-QIcon NscGalleryPlugin::icon() const
-{
-  const QString iconPath =
-      QCoreApplication::applicationDirPath() + QStringLiteral("/plugins/nsc_icon.png");
-  if (QFileInfo::exists(iconPath)) {
-    return QIcon(iconPath);
-  }
-  return QIcon();
-}
-
-void NscGalleryPlugin::display() const
-{
-  auto* self = const_cast<NscGalleryPlugin*>(this);
-  self->ensurePanel();
-  if (m_dock) {
-    m_dock->show();
-    m_dock->raise();
-    if (m_panel) {
-      m_panel->refresh();
-    }
-  }
 }

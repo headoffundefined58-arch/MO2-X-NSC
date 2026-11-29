@@ -1,8 +1,8 @@
 {
   "name": "NSC Mod Gallery",
   "author": "Icarus",
-  "version": "1.1.0",
-  "description": "右侧常驻面板：展示已启用 NSC 模组的封面（mod_icon.png）与作者/版本/介绍（mod_config.ini）",
-  "type": "tool",
+  "version": "1.2.0",
+  "description": "主工具栏下方的固定画廊横条：横向展示已启用 NSC 模组的封面（mod_icon.png）与作者/版本/介绍（mod_config.ini）。封面与 mod_config.ini 会被提取到 plugins/nsc_gallery_cache 并从模组目录移除；显隐开关在「视图」菜单。",
+  "type": "plugin",
   "enabled": true
 }

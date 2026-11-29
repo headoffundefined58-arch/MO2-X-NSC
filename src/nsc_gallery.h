@@ -8,14 +8,14 @@ namespace MOBase
 class IOrganizer;
 }
 
+class QHBoxLayout;
 class QLabel;
 class QScrollArea;
 class QTimer;
-class QVBoxLayout;
 
-/// 右侧常驻面板：像 NSC Mod Manager 那样，把「启用模组」的封面
-/// （mod_icon.png / thumbnail.png）与作者预留信息（mod_config.ini / meta.ini）
-/// 以卡片形式列出来。挂在 MO2 主窗口的右侧 dock 区。
+/// 主窗口顶部常驻横条：把「已启用模组」的封面（mod_icon.png / thumbnail.png）
+/// 与作者预留信息（mod_config.ini）以横向卡片列出，位置在主工具栏下方。
+/// 固定区域，不做可拖拽的自定义布局，由「视图」菜单里的开关控制显隐。
 class NscGalleryPanel : public QWidget
 {
   Q_OBJECT
@@ -23,7 +23,7 @@ class NscGalleryPanel : public QWidget
 public:
   explicit NscGalleryPanel(MOBase::IOrganizer* organizer, QWidget* parent = nullptr);
 
-  /// 卡片数量（刷新后有效），给插件做日志/自检用。
+  /// 卡片数量（refresh 后有效）。
   int cardCount() const { return m_cards; }
 
 public slots:
@@ -33,10 +33,11 @@ private:
   void tick();
   QString modsDir() const;
   QString modlistPath() const;
+  QString cacheRoot() const;
 
   MOBase::IOrganizer* m_organizer;
   QScrollArea* m_scroll = nullptr;
-  QVBoxLayout* m_list = nullptr;
+  QHBoxLayout* m_row = nullptr;
   QLabel* m_summary = nullptr;
   QTimer* m_timer = nullptr;
   QString m_lastStamp;
