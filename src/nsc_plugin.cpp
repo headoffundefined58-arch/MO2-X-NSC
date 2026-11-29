@@ -26,6 +26,7 @@
 #include "nsc_prepare.h"
 #include "nsc_payload.h"
 #include "nsc_merge.h"
+#include "nsc_meta.h"
 #include "versioninfo.h"
 
 namespace {
@@ -107,7 +108,7 @@ QString NscInstaller::description() const
 
 MOBase::VersionInfo NscInstaller::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("1.3.1"));
+  return MOBase::VersionInfo(QStringLiteral("1.4.0"));
 }
 
 QList<MOBase::PluginSetting> NscInstaller::settings() const
@@ -247,6 +248,13 @@ MOBase::IPluginInstaller::EInstallResult NscInstaller::install(
     return MOBase::IPluginInstaller::RESULT_FAILED;
   }
 
+  // 作者信息：仅在自定义安装器真正接管的归档上需要（.uns 等 zip 多由
+  // Simple installer 处理，走 onInstallationEnd；这里兜底）。
+  const QStringList installMetaActs = nsc::applyMetadata(modDir);
+  for (const QString& a : installMetaActs) {
+    logLine(QStringLiteral("  metadata: ") + a);
+  }
+
   // 安装时即编译：把需要编译的 mod 就地编译成「成品」——
   //   合并后的整表 + 该 mod 自己的资产，按 data_win32 相对布局铺好。
   //   这个 mod 在 MO2 里就是成品，启用即可玩；不做全局合并包，也不禁用源 mod。
@@ -304,6 +312,15 @@ void NscInstaller::onInstallationEnd(MOBase::IPluginInstaller::EInstallResult re
   // 最后一步：把 NSC 工作区路径展平成 VFS 可散读结构，并解密 NUCC payload。
   // 这一步在 Sage Kabuto / 九尾之力上实测是「生效」与「没反应」的分界线。
   preparePayload(modDir, QStringLiteral("install"));
+
+  // 作者信息写进 MO2：读 mod_config.ini -> meta.ini + mod_icon.png -> thumbnail.png。
+  // 必须在 preparePayload 之后（头文件夹可能刚被剥掉），并在此处同步一次，
+  // 让用户装完当即在模组列表看到作者、版本、介绍与封面，无需重启。
+  const QStringList metaActs = nsc::applyMetadata(modDir);
+  for (const QString& a : metaActs) {
+    logLine(QStringLiteral("  metadata: ") + a);
+  }
+
   compileModInPlace(modDir);
 }
 
@@ -372,15 +389,29 @@ void NscInstaller::runCompileBeforeRun()
   // 安装钩子没覆盖到的旧 mod（例如手动拷进来的 Sage/九尾之力）在这里补齐：
   // 展平 Resources/Files/data，解密加密 NUCC。两者都幂等。
   int payloadMods = 0;
+  int metaMods = 0;
   for (const QString& name : enabled) {
     const QString modDir = base + QStringLiteral("/mods/") + name;
     if (!QFileInfo(modDir).isDir()) {
       continue;
     }
     preparePayload(modDir, QStringLiteral("before-run"));
+
+    // 已装模组补写作者信息：安装钩子只覆盖「新装」的那一次，旧 mod 或
+    // 手动拷进来的 mod 没走过。启动前幂等补一次，MO2 列表即可显示
+    // mod_config.ini 的作者 / 版本 / 介绍与 mod_icon.png 封面。
+    const QStringList metaActs = nsc::applyMetadata(modDir);
+    if (!metaActs.isEmpty()) {
+      ++metaMods;
+      for (const QString& a : metaActs.mid(0, 4)) {
+        logLine(QStringLiteral("  metadata[%1]: %2").arg(name, a));
+      }
+    }
     ++payloadMods;
   }
-  logLine(QStringLiteral("  payload: checked %1 enabled mod(s)").arg(payloadMods));
+  logLine(QStringLiteral("  payload: checked %1 enabled mod(s), metadata on %2")
+              .arg(payloadMods)
+              .arg(metaMods));
 
   // ---- 原生步骤 3：修复全局参数表 ----
   // NSC 社区 mod 把编译器工作区原样打包，Characters/<id>/data 与 Models/<id>/data

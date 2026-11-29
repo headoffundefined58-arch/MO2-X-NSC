@@ -43,7 +43,9 @@ add_library(nsc_plugin MODULE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_payload.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_payload.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_merge.h"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_merge.cpp")
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_merge.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_meta.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_meta.cpp")
 target_include_directories(nsc_plugin PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/uibase/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/uibase/src/game_features"
