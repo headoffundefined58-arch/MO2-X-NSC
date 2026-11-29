@@ -13,9 +13,9 @@ class QLabel;
 class QScrollArea;
 class QTimer;
 
-/// 主窗口顶部常驻横条：把「已启用模组」的封面（mod_icon.png / thumbnail.png）
-/// 与作者预留信息（mod_config.ini）以横向卡片列出，位置在主工具栏下方。
-/// 固定区域，不做可拖拽的自定义布局，由「视图」菜单里的开关控制显隐。
+/// 主窗口最底部常驻横条：把「已启用模组」的封面（mod_icon.png / thumbnail.png）
+/// 与作者预留信息（mod_config.ini）以横向卡片列出。
+/// 固定区域，不做可拖拽的自定义布局，由底部状态栏的复选框控制显隐。
 class NscGalleryPanel : public QWidget
 {
   Q_OBJECT

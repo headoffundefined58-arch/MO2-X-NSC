@@ -1,11 +1,9 @@
 #include "nsc_gallery_plugin.h"
 
-#include <QAction>
+#include <QCheckBox>
 #include <QDockWidget>
 #include <QMainWindow>
-#include <QMenu>
-#include <QMenuBar>
-#include <QTimer>
+#include <QStatusBar>
 #include <QWidget>
 
 #include "nsc_gallery.h"
@@ -21,7 +19,7 @@ bool NscGalleryPlugin::init(MOBase::IOrganizer* organizer)
   if (!m_Organizer) {
     return false;
   }
-  // UI 就绪后把横条挂到主窗口顶部（主工具栏下方）。
+  // UI 就绪后把横条挂到主窗口最底部。
   m_Organizer->onUserInterfaceInitialized(
       [this](QMainWindow* window) { attachToMainWindow(window); });
   return true;
@@ -34,8 +32,8 @@ void NscGalleryPlugin::attachToMainWindow(QMainWindow* window)
   }
   m_dock = new QDockWidget(QStringLiteral("NSC 模组画廊"), window);
   m_dock->setObjectName(QStringLiteral("nscGalleryDock"));
-  m_dock->setAllowedAreas(Qt::TopDockWidgetArea);
-  // 固定区域：不可浮动、不可拖动、不可关闭（显隐只走「视图」菜单）。
+  m_dock->setAllowedAreas(Qt::BottomDockWidgetArea);
+  // 固定区域：不可浮动、不可拖动、不可关闭。
   m_dock->setFeatures(QDockWidget::NoDockWidgetFeatures);
   m_dock->setFloating(false);
 
@@ -46,45 +44,28 @@ void NscGalleryPlugin::attachToMainWindow(QMainWindow* window)
   m_panel = new NscGalleryPanel(m_Organizer, m_dock);
   m_dock->setWidget(m_panel);
   m_dock->setMinimumHeight(152);
-  m_dock->setMaximumHeight(186);
+  m_dock->setMaximumHeight(176);
 
-  window->addDockWidget(Qt::TopDockWidgetArea, m_dock);
+  window->addDockWidget(Qt::BottomDockWidgetArea, m_dock);
   m_dock->show();
 
-  hookViewMenu(window);
+  addStatusToggle(window);
 }
 
-void NscGalleryPlugin::hookViewMenu(QMainWindow* window)
+void NscGalleryPlugin::addStatusToggle(QMainWindow* window)
 {
   if (!window || !m_dock || m_toggle) {
     return;
   }
-  QMenuBar* mb = window->menuBar();
-  if (!mb) {
+  QStatusBar* sb = window->statusBar();
+  if (!sb) {
     return;
   }
-  QMenu* view = nullptr;
-  for (QAction* a : mb->actions()) {
-    QMenu* m = a->menu();
-    if (!m) {
-      continue;
-    }
-    const QString obj = m->objectName().toLower();
-    const QString t = m->title().toLower();
-    if (obj.contains(QStringLiteral("view")) ||
-        t.contains(QStringLiteral("view")) ||
-        t.contains(QStringLiteral("视图"))) {
-      view = m;
-      break;
-    }
-  }
-  if (!view) {
-    return;
-  }
-  m_toggle = m_dock->toggleViewAction();
-  m_toggle->setText(QStringLiteral("NSC 模组画廊"));
+  m_toggle = new QCheckBox(QStringLiteral("NSC 画廊"), sb);
   m_toggle->setChecked(true);
-  view->addAction(m_toggle);
+  m_toggle->setToolTip(QStringLiteral("显示/隐藏底部的 NSC 模组画廊"));
+  sb->addPermanentWidget(m_toggle);
+  QObject::connect(m_toggle, &QCheckBox::toggled, m_dock, &QDockWidget::setVisible);
 }
 
 QString NscGalleryPlugin::name() const
@@ -100,16 +81,16 @@ QString NscGalleryPlugin::author() const
 QString NscGalleryPlugin::description() const
 {
   return QStringLiteral(
-      "Adds a fixed gallery strip under the main toolbar of the MO2 main window: "
+      "Adds a fixed gallery strip at the bottom of the MO2 main window: "
       "cover art (mod_icon.png / thumbnail.png) plus author, version and description "
       "from mod_config.ini for every enabled mod. The cover and mod_config.ini are "
       "harvested into plugins/nsc_gallery_cache and removed from the mod folder. "
-      "Toggle the strip from the View menu.");
+      "Toggle the strip with the checkbox in the status bar.");
 }
 
 MOBase::VersionInfo NscGalleryPlugin::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("1.2.0"));
+  return MOBase::VersionInfo(QStringLiteral("1.2.1"));
 }
 
 QList<MOBase::PluginSetting> NscGalleryPlugin::settings() const

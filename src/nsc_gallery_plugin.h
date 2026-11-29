@@ -6,15 +6,15 @@
 #include <QObject>
 #include <QString>
 
-class QAction;
+class QCheckBox;
 class QDockWidget;
 class QMainWindow;
 class NscGalleryPanel;
 
 /// 普通插件（不是 IPluginTool）：不会出现在「工具」菜单里，只在
 /// 「设置 → 插件」列表里显示名称/作者/版本/描述。
-/// 界面是一块固定横条，挂在主窗口顶部、主工具栏下方，由「视图」菜单里的
-/// 开关控制显隐（不做可拖拽的自定义布局）。
+/// 界面是一块固定横条，挂在主窗口最底部，由底部状态栏里的复选框控制显隐
+/// （不做可拖拽的自定义布局）。
 class NscGalleryPlugin : public QObject, public MOBase::IPlugin
 {
   Q_OBJECT
@@ -34,10 +34,10 @@ public:
 
 private:
   void attachToMainWindow(QMainWindow* window);
-  void hookViewMenu(QMainWindow* window);
+  void addStatusToggle(QMainWindow* window);
 
   MOBase::IOrganizer* m_Organizer = nullptr;
   QDockWidget* m_dock = nullptr;
   NscGalleryPanel* m_panel = nullptr;
-  QAction* m_toggle = nullptr;
+  QCheckBox* m_toggle = nullptr;
 };
