@@ -79,6 +79,10 @@ jobs:
           if (-not $json) { throw "nsc_plugin.json not found after build" }
           Copy-Item $dll.FullName  deploy/nsc_plugin.dll
           Copy-Item $json.FullName deploy/nsc_plugin.json
+          $gallery = Get-ChildItem -Recurse build -Filter nsc_gallery.dll | Select-Object -First 1
+          $gjson = Get-ChildItem -Recurse build -Filter nsc_gallery.json | Select-Object -First 1
+          if ($gallery) { Copy-Item $gallery.FullName deploy/nsc_gallery.dll }
+          if ($gjson) { Copy-Item $gjson.FullName deploy/nsc_gallery.json }
           Get-ChildItem deploy
 
       - name: Upload artifact
@@ -88,6 +92,8 @@ jobs:
           path: |
             deploy/nsc_plugin.dll
             deploy/nsc_plugin.json
+            deploy/nsc_gallery.dll
+            deploy/nsc_gallery.json
 
       # 公开 release 资产 = 无需 token 的下载通道（本机部署脚本用这个）。
       - name: Publish to ci-latest release
@@ -102,4 +108,7 @@ jobs:
             gh release create $tag --title "CI latest build" --notes "Automated build of nsc_plugin.dll (${{ github.sha }})"
           }
           gh release upload $tag deploy/nsc_plugin.dll deploy/nsc_plugin.json --clobber
+          if (Test-Path deploy/nsc_gallery.dll) {
+            gh release upload $tag deploy/nsc_gallery.dll deploy/nsc_gallery.json --clobber
+          }
           Write-Host "published to release $tag"

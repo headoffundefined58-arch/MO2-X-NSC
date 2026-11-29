@@ -45,9 +45,7 @@ add_library(nsc_plugin MODULE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_merge.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_merge.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_meta.h"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_meta.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_gallery.h"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_gallery.cpp")
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_meta.cpp")
 target_include_directories(nsc_plugin PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/uibase/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/uibase/src/game_features"
@@ -70,4 +68,35 @@ add_custom_command(TARGET nsc_plugin POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy
             "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_plugin.json"
             "$<TARGET_FILE_DIR:nsc_plugin>/nsc_plugin.json"
+    VERBATIM)
+
+# ---------------------------------------------------------------------------
+# 第二个插件：nsc_gallery.dll（IPluginTool）
+# MO2 不允许同一个类实现两个 full 接口（Installer + Tool），所以工具单独成 DLL。
+# 与 nsc_plugin 共用 nsc_meta / nsc_gallery 源文件。
+# ---------------------------------------------------------------------------
+add_library(nsc_gallery MODULE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_gallery_plugin.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_gallery_plugin.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_gallery.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_gallery.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_meta.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_meta.cpp")
+target_include_directories(nsc_gallery PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/uibase/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/uibase/src/game_features"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(nsc_gallery PRIVATE _NODLL)
+target_link_libraries(nsc_gallery PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets nsc_versioninfo)
+set_target_properties(nsc_gallery PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME "nsc_gallery"
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    AUTOMOC ON)
+
+add_custom_command(TARGET nsc_gallery POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_gallery.json"
+            "$<TARGET_FILE_DIR:nsc_gallery>/nsc_gallery.json"
     VERBATIM)

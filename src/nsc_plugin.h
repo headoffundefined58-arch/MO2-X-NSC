@@ -3,7 +3,6 @@
 #include "iplugin.h"
 #include "iplugininstaller.h"
 #include "iplugininstallercustom.h"
-#include "iplugintool.h"
 #include "imoinfo.h"
 #include "imodinterface.h"
 #include "iplugingame.h"
@@ -11,11 +10,8 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
-#include <QIcon>
 #include <set>
 #include <memory>
-
-class QWidget;
 
 /**
  * NSC Installer & Compiler — 一个纯 C++ 的 MO2 插件（MO2 C++ SDK / uibase v2.5.2）。
@@ -34,10 +30,10 @@ class QWidget;
 // IPluginInstallerCustom 自身已经 public 继承 QObject（见 uibase iplugininstallercustom.h），
 // 重复写 QObject 会形成菱形继承，导致 moc 生成的 static_cast<QObject*> 二义（C2594）。
 // Q_OBJECT 通过接口间接继承 QObject 仍可正常工作。
-class NscInstaller : public MOBase::IPluginInstallerCustom, public MOBase::IPluginTool
+class NscInstaller : public MOBase::IPluginInstallerCustom
 {
   Q_OBJECT
-  Q_INTERFACES(MOBase::IPlugin MOBase::IPluginInstaller MOBase::IPluginInstallerCustom MOBase::IPluginTool)
+  Q_INTERFACES(MOBase::IPlugin MOBase::IPluginInstaller MOBase::IPluginInstallerCustom)
   Q_PLUGIN_METADATA(IID "com.tannin.ModOrganizer.Plugin/2.0" FILE "nsc_plugin.json")
 
 public:
@@ -66,20 +62,12 @@ public:
                                                    const QString& version,
                                                    int nexusID) override;
 
-  // --- IPluginTool（右上角工具栏：启用模组的封面与作者信息可视化）---
-  QString displayName() const override;
-  QString tooltip() const override;
-  QIcon icon() const override;
-  void setParentWidget(QWidget* widget) override { m_parentWidget = widget; }
-  void display() const override;
-
   // 安装流程结束（无论哪个安装器干的活）——这是「装完即编译」的可靠挂点。
   void onInstallationEnd(MOBase::IPluginInstaller::EInstallResult result,
                          MOBase::IModInterface* newMod) override;
 
 private:
   MOBase::IOrganizer* m_Organizer;
-  QWidget* m_parentWidget = nullptr;
   // 认领 NSC（Storm Connections）与 NS4（Ultimate Ninja STORM 4）两类实例。
   bool isSupportedGame() const;
   // 返回档案短名 "NSC" / "NS4"（传给 nsc_to_datawin32.py --game）。
