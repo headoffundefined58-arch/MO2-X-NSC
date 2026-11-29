@@ -1,8 +1,8 @@
 {
   "name": "NSC Mod Gallery",
   "author": "Icarus",
-  "version": "1.0.0",
-  "description": "MO2 工具栏按钮：弹出画廊，网格展示启用 NSC 模组的封面与作者预留信息",
+  "version": "1.1.0",
+  "description": "右侧常驻面板：展示已启用 NSC 模组的封面（mod_icon.png）与作者/版本/介绍（mod_config.ini）",
   "type": "tool",
   "enabled": true
 }
