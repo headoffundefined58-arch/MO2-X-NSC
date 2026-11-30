@@ -537,18 +537,17 @@ bool packCpk(const QString& yac, const QString& stage, const QString& cpk, QStri
 {
   if (QFileInfo::exists(cpk)) QFile::remove(cpk);
   // YACpkTool 是 .NET 控制台程序：MO2 无控制台时它读 Console.CursorTop 会抛异常，
-  // 且路径含中文/全角括号时 Qt 直接传参会被它自己按空格拆解。用 cmd /c 包一层，
-  // 由 cmd 处理引号，并给子进程新建控制台。
-  const QString cmdLine = QStringLiteral("\"") + yac + QStringLiteral("\" -P -i \"") +
-                          stage + QStringLiteral("\" -o \"") + cpk + QStringLiteral("\"");
+  // 所以必须给它 CREATE_NEW_CONSOLE。Qt 6 的 QProcess 会自动给含空格的参数加引号，
+  // 直接传参即可（不要手动再包一层引号）。
   QProcess p;
 #ifdef Q_OS_WIN
   p.setCreateProcessArgumentsModifier(
       [](QProcess::CreateProcessArguments* a) { a->flags |= CREATE_NEW_CONSOLE; });
 #endif
-  p.start(QStringLiteral("cmd.exe"), QStringList{QStringLiteral("/c"), cmdLine});
+  p.start(yac, QStringList{QStringLiteral("-P"), QStringLiteral("-i"), stage,
+                           QStringLiteral("-o"), cpk});
   if (!p.waitForStarted(30000)) {
-    *err = "cmd start failed";
+    *err = "YACpkTool start failed";
     return false;
   }
   if (!p.waitForFinished(180000)) {
