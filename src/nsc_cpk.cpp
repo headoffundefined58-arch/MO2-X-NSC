@@ -507,17 +507,19 @@ QString fragRootOf(const QString& modDir)
 bool packCpk(const QString& yac, const QString& stage, const QString& cpk, QString* err)
 {
   if (QFileInfo::exists(cpk)) QFile::remove(cpk);
+  // YACpkTool 是 .NET 控制台程序：MO2 无控制台时它读 Console.CursorTop 会抛异常，
+  // 且路径含中文/全角括号时 Qt 直接传参会被它自己按空格拆解。用 cmd /c 包一层，
+  // 由 cmd 处理引号，并给子进程新建控制台。
+  const QString cmdLine = QStringLiteral("\"") + yac + QStringLiteral("\" -P -i \"") +
+                          stage + QStringLiteral("\" -o \"") + cpk + QStringLiteral("\"");
   QProcess p;
-  QStringList args{"-P", "-i", stage, "-o", cpk};
 #ifdef Q_OS_WIN
-  // YACpkTool 是 .NET 控制台程序，MO2 无控制台时 Console.CursorTop 会抛异常；
-  // 必须给它新建一个控制台。
   p.setCreateProcessArgumentsModifier(
       [](QProcess::CreateProcessArguments* a) { a->flags |= CREATE_NEW_CONSOLE; });
 #endif
-  p.start(yac, args);
+  p.start(QStringLiteral("cmd.exe"), QStringList{QStringLiteral("/c"), cmdLine});
   if (!p.waitForStarted(30000)) {
-    *err = "YACpkTool start failed";
+    *err = "cmd start failed";
     return false;
   }
   if (!p.waitForFinished(180000)) {
@@ -525,7 +527,13 @@ bool packCpk(const QString& yac, const QString& stage, const QString& cpk, QStri
     *err = "YACpkTool timeout";
     return false;
   }
-  return QFileInfo::exists(cpk) && QFileInfo(cpk).size() > 0;
+  if (!QFileInfo::exists(cpk) || QFileInfo(cpk).size() == 0) {
+    const QByteArray so = p.readAllStandardOutput();
+    const QByteArray se = p.readAllStandardError();
+    *err = QString::fromLocal8Bit(so).left(200) + QString::fromLocal8Bit(se).left(200);
+    return false;
+  }
+  return true;
 }
 
 /// 散铺资源（跳过参数表——它们由 CPK 统一提供）
