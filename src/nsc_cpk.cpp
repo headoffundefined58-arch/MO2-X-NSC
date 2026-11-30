@@ -6,6 +6,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
+#include <QResource>
 #include <QSet>
 #include <QSharedPointer>
 #include <QStringList>
@@ -540,9 +541,17 @@ bool packCpk(const QString& yac, const QString& stage, const QString& cpk, QStri
   // 所以必须给它 CREATE_NEW_CONSOLE。Qt 6 的 QProcess 会自动给含空格的参数加引号，
   // 直接传参即可（不要手动再包一层引号）。
   QProcess p;
+  // CpkMaker.dll 与 exe 同目录，设工作目录确保能加载
+  p.setWorkingDirectory(QFileInfo(yac).absolutePath());
+  p.setProcessChannelMode(QProcess::MergedChannels);
 #ifdef Q_OS_WIN
+  // YACpkTool 是 .NET 控制台程序。CREATE_NEW_CONSOLE 在 MO2（GUI 子系统）里
+  // 会给出无效句柄导致 Console.CursorTop 抛异常；用 DETACHED_PROCESS + 重定向
+  // 标准句柄，让 .NET 认为没有交互控制台，不走 CursorTop 路径。
   p.setCreateProcessArgumentsModifier(
-      [](QProcess::CreateProcessArguments* a) { a->flags |= CREATE_NEW_CONSOLE; });
+      [](QProcess::CreateProcessArguments* a) {
+        a->flags |= DETACHED_PROCESS;
+      });
 #endif
   p.start(yac, QStringList{QStringLiteral("-P"), QStringLiteral("-i"), stage,
                            QStringLiteral("-o"), cpk});
@@ -556,9 +565,7 @@ bool packCpk(const QString& yac, const QString& stage, const QString& cpk, QStri
     return false;
   }
   if (!QFileInfo::exists(cpk) || QFileInfo(cpk).size() == 0) {
-    const QByteArray so = p.readAllStandardOutput();
-    const QByteArray se = p.readAllStandardError();
-    *err = QString::fromLocal8Bit(so).left(200) + QString::fromLocal8Bit(se).left(200);
+    *err = QString::fromLocal8Bit(p.readAll()).left(300);
     return false;
   }
   return true;
@@ -603,6 +610,52 @@ int scatterAssets(const QString& modDir, const QString& data32,
 
 }  // namespace
 
+/// 把 Qt 资源里的文件释放到磁盘（幂等，已存在且大小相同则跳过）。
+/// 返回释放后的文件路径；失败返回空。
+static QString releaseResource(const QString& qrcPath, const QString& outDir,
+                               const QString& fileName)
+{
+  QDir().mkpath(outDir);
+  const QString out = outDir + QStringLiteral("/") + fileName;
+  QFile rf(qrcPath);
+  if (!rf.open(QIODevice::ReadOnly)) return QString();
+  const QByteArray data = rf.readAll();
+  rf.close();
+  if (QFileInfo::exists(out) && QFileInfo(out).size() == data.size()) return out;
+  { QFile f(out); if (f.open(QIODevice::WriteOnly)) f.write(data); }
+  return QFileInfo::exists(out) ? out : QString();
+}
+
+/// 释放内嵌的官方基表（9 张，353 条 select）。返回目录。
+static QString releaseBaseTables(const QString& work)
+{
+  const QString dir = work + QStringLiteral("/official_base");
+  QDir().mkpath(dir);
+  const QStringList names = {
+      "characterSelectParam.xfbin", "costumeParam.bin.xfbin",
+      "playerSettingParam.bin.xfbin", "player_icon.xfbin",
+      "skillCustomizeParam.xfbin", "skillIndexSettingParam.xfbin",
+      "spSkillCustomizeParam.xfbin", "supportActionParam.xfbin",
+      "supportSkillRecoverySpeedParam.xfbin"};
+  int n = 0;
+  for (const QString& name : names) {
+    if (!releaseResource(QStringLiteral(":/nsc/base/") + name, dir, name).isEmpty()) ++n;
+  }
+  return n == names.size() ? dir : QString();
+}
+
+/// 释放内嵌的 CPK 打包工具（YACpkTool.exe + CpkMaker.dll）。返回 exe 路径。
+static QString releasePacker(const QString& work)
+{
+  const QString dir = work + QStringLiteral("/packer");
+  const QString exe = releaseResource(QStringLiteral(":/nsc/tools/YACpkTool.exe"),
+                                      dir, QStringLiteral("YACpkTool.exe"));
+  if (exe.isEmpty()) return QString();
+  releaseResource(QStringLiteral(":/nsc/tools/CpkMaker.dll"),
+                  dir, QStringLiteral("CpkMaker.dll"));
+  return exe;
+}
+
 QString findToolchain(const QString& basePath)
 {
   // basePath 是 MO2 实例根（可能含 NARUTO X BORUTO 子目录）
@@ -642,16 +695,22 @@ Result compile(const QString& basePath, const QString& profile,
                const QString& gameRoot, const QString& backupRoot)
 {
   Result r;
-  const QString tc = findToolchain(basePath);
+  // 工作目录（先建，用于释放内嵌资源）
+  const QString work = backupRoot + QStringLiteral("/nsc_compile");
+  QDir().mkpath(work);
+
+  // 基表：优先用内嵌的官方 353 条表（含全部原版角色）；失败回退 toolchain
+  QString tc = releaseBaseTables(work);
   if (tc.isEmpty()) {
-    r.errors.append("NSC toolchain base tables not found");
+    tc = findToolchain(basePath);
+    r.errors.append("embedded base tables unavailable, fell back to toolchain");
+  }
+  if (tc.isEmpty()) {
+    r.errors.append("no base tables available");
     return r;
   }
 
   const QStringList mods = enabledMods(basePath, profile);
-  // 工作目录
-  const QString work = backupRoot + QStringLiteral("/nsc_compile");
-  QDir().mkpath(work);
   const QString rosterWork = work + QStringLiteral("/roster");
   if (QFileInfo(rosterWork).isDir()) QDir(rosterWork).removeRecursively();
   QDir().mkpath(rosterWork);
@@ -906,7 +965,8 @@ Result compile(const QString& basePath, const QString& profile,
     }
   }
 
-  // 组装 26 张表 stage
+  // 组装 stage：只放 9 张官方覆盖表（与 NSC 官方 CPK 结构一致）。
+  // 其余表用游戏本体的，不覆盖 —— 否则会丢原版角色（如宇智波无名）。
   const QString stage = work + QStringLiteral("/param_files");
   if (QFileInfo(stage).isDir()) QDir(stage).removeRecursively();
   int staged = 0;
@@ -914,6 +974,8 @@ Result compile(const QString& basePath, const QString& profile,
   for (const TableRef& tr : allTables()) {
     const QString name = QString::fromUtf8(tr.name);
     paramNames.insert(name);
+    // 只覆盖官方那 9 张
+    if (!QFileInfo::exists(tc + QStringLiteral("/") + name)) continue;
     const QString src = cur.count(name) ? cur[name] : (tc + QStringLiteral("/") + name);
     if (!QFileInfo::exists(src)) continue;
     const QString dst = stage + QStringLiteral("/data/") + QString::fromUtf8(tr.sub) +
@@ -923,10 +985,11 @@ Result compile(const QString& basePath, const QString& profile,
   }
   r.tablesStaged = staged;
 
-  // 打包 CPK
-  const QString yac = findYacCpkTool(basePath);
+  // 打包工具：优先内嵌（自带 CpkMaker.dll，不依赖外部 toolchain）
+  QString yac = releasePacker(work);
+  if (yac.isEmpty()) yac = findYacCpkTool(basePath);
   if (yac.isEmpty()) {
-    r.errors.append("YACpkTool.exe not found");
+    r.errors.append("CPK packer not available");
     return r;
   }
   const QString cpk = work + QStringLiteral("/param_files.cpk");

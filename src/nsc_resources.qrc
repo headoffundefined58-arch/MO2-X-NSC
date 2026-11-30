@@ -1,0 +1,15 @@
+<RCC>
+    <qresource prefix="/nsc">
+        <file alias="base/characterSelectParam.xfbin">../res/base/characterSelectParam.xfbin</file>
+        <file alias="base/costumeParam.bin.xfbin">../res/base/costumeParam.bin.xfbin</file>
+        <file alias="base/playerSettingParam.bin.xfbin">../res/base/playerSettingParam.bin.xfbin</file>
+        <file alias="base/player_icon.xfbin">../res/base/player_icon.xfbin</file>
+        <file alias="base/skillCustomizeParam.xfbin">../res/base/skillCustomizeParam.xfbin</file>
+        <file alias="base/skillIndexSettingParam.xfbin">../res/base/skillIndexSettingParam.xfbin</file>
+        <file alias="base/spSkillCustomizeParam.xfbin">../res/base/spSkillCustomizeParam.xfbin</file>
+        <file alias="base/supportActionParam.xfbin">../res/base/supportActionParam.xfbin</file>
+        <file alias="base/supportSkillRecoverySpeedParam.xfbin">../res/base/supportSkillRecoverySpeedParam.xfbin</file>
+        <file alias="tools/YACpkTool.exe">../res/tools/YACpkTool.exe</file>
+        <file alias="tools/CpkMaker.dll">../res/tools/CpkMaker.dll</file>
+    </qresource>
+</RCC>

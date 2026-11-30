@@ -3,6 +3,7 @@ project(nsc_mo2_plugin LANGUAGES CXX)
 
 # MO2 2.5.2 自带的 Qt 是 6.7.1；uibase v2.5.2 头文件需要 C++20。
 set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_compile_options(/utf-8)
@@ -47,7 +48,8 @@ add_library(nsc_plugin MODULE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_meta.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_meta.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_cpk.h"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_cpk.cpp")
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_cpk.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_resources.qrc")
 target_include_directories(nsc_plugin PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/uibase/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/uibase/src/game_features"
