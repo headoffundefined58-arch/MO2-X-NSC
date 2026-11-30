@@ -1,0 +1,917 @@
+#include "nsc_cpk.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QDirIterator>
+#include <QFile>
+#include <QFileInfo>
+#include <QProcess>
+#include <QSet>
+#include <QSharedPointer>
+#include <QStringList>
+
+#include <algorithm>
+#include <cstring>
+#include <map>
+#include <vector>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
+namespace nsc {
+namespace Cpk {
+
+// ---------------------------------------------------------------------------
+// XFBIN 参数表布局（与 param2.py 一致，已在官方源码佐证）：
+//   BE32@0x10 = 头长度 H; SOF = 0x44 + H（部分表 characode 是 0x34 + H）
+//   LE32@SOF = 版本(1000/1001/1002); LE32@SOF+4 = 记录数
+//   记录区 = SOF+0x10, 每条 rec 字节
+//   记录区后 = 字符串池（NUL 分隔 ASCII）
+//   文件末 20 字节是固定尾部（有池表）
+//   头部的「记录区+池」长度字段必须按新增字节数 bump
+// ---------------------------------------------------------------------------
+namespace {
+
+constexpr int TAIL = 20;
+
+struct TableSpec {
+  int rec;
+  std::vector<int> strFields;  // 字符串指针字段偏移；空但 hasPool=true 表示需探测
+  bool hasPool;
+  bool fieldsKnown;  // strFields 是官方定义（true）还是需要探测（false）
+};
+
+// 与 param2.py SPECS 完全一致
+const std::map<QString, TableSpec>& specs()
+{
+  static const std::map<QString, TableSpec> s = {
+      {"characterSelectParam.xfbin", {0x140, {0x00, 0x18, 0x28, 0x30, 0x38, 0x130}, true, true}},
+      {"playerSettingParam.bin.xfbin", {0x040, {0x10, 0x20, 0x28}, true, true}},
+      {"costumeParam.bin.xfbin", {0x028, {0x00, 0x10}, true, true}},
+      {"afterAttachObject.xfbin", {0x068, {0x00, 0x08, 0x10, 0x18, 0x28, 0x30}, true, true}},
+      {"appearanceAnm.xfbin", {0x0A0, {0x08}, true, true}},
+      {"costumeBreakParam.xfbin", {0x020, {0x08}, true, true}},
+      {"costumeBreakColorParam.xfbin", {0x044, {}, true, true}},
+      {"skillCustomizeParam.xfbin", {0x1C8, {}, true, false}},
+      {"spSkillCustomizeParam.xfbin", {0x070, {}, true, false}},
+      {"skillIndexSettingParam.xfbin", {0x00C, {}, false, true}},
+      {"supportActionParam.xfbin", {0x018, {}, false, true}},
+      {"supportSkillRecoverySpeedParam.xfbin", {0x024, {}, false, true}},
+      {"spTypeSupportParam.xfbin", {0x0B0, {}, true, false}},
+      {"playerDoubleEffectParam.xfbin", {0x078, {}, true, false}},
+      {"player_icon.xfbin", {0x028, {}, true, false}},
+      {"awakeAura.xfbin", {0x048, {}, true, false}},
+  };
+  return s;
+}
+
+// 26 张官方表 -> data_win32 相对位置
+struct TableRef {
+  const char* name;
+  const char* sub;
+};
+const std::vector<TableRef>& allTables()
+{
+  static const std::vector<TableRef> t = {
+      {"characode.bin.xfbin", "spc"},
+      {"duelPlayerParam.xfbin", "spc"},
+      {"playerSettingParam.bin.xfbin", "spc"},
+      {"skillCustomizeParam.xfbin", "spc"},
+      {"spSkillCustomizeParam.xfbin", "spc"},
+      {"skillIndexSettingParam.xfbin", "spc"},
+      {"supportSkillRecoverySpeedParam.xfbin", "spc"},
+      {"privateCamera.bin.xfbin", "spc"},
+      {"characterSelectParam.xfbin", "ui/max/select"},
+      {"costumeBreakParam.xfbin", "spc"},
+      {"costumeBreakColorParam.xfbin", "spc"},
+      {"costumeParam.bin.xfbin", "rpg/param"},
+      {"player_icon.xfbin", "spc"},
+      {"cmnparam.xfbin", "sound"},
+      {"supportActionParam.xfbin", "spc"},
+      {"awakeAura.xfbin", "spc"},
+      {"appearanceAnm.xfbin", "spc"},
+      {"afterAttachObject.xfbin", "spc"},
+      {"playerDoubleEffectParam.xfbin", "spc"},
+      {"spTypeSupportParam.xfbin", "spc"},
+      {"pairSpSkillCombinationParam.xfbin", "spc"},
+      {"conditionprm.bin.xfbin", "spc"},
+      {"damageeff.bin.xfbin", "spc"},
+      {"effectprm.bin.xfbin", "spc"},
+      {"damageprm.bin.xfbin", "spc"},
+      {"StageInfo.bin.xfbin", "stage"},
+  };
+  return t;
+}
+
+// 参与名单表合并的表
+const std::vector<QString>& mergeTableNames()
+{
+  static const std::vector<QString> v = {
+      "characode.bin.xfbin",
+      "characterSelectParam.xfbin",
+      "playerSettingParam.bin.xfbin",
+      "costumeParam.bin.xfbin",
+      "costumeBreakColorParam.xfbin",
+      "costumeBreakParam.xfbin",
+      "appearanceAnm.xfbin",
+      "afterAttachObject.xfbin",
+      "playerDoubleEffectParam.xfbin",
+      "player_icon.xfbin",
+      "skillCustomizeParam.xfbin",
+      "spSkillCustomizeParam.xfbin",
+      "skillIndexSettingParam.xfbin",
+      "supportActionParam.xfbin",
+      "supportSkillRecoverySpeedParam.xfbin",
+      "spTypeSupportParam.xfbin",
+  };
+  return v;
+}
+
+QString fragSub(const QString& name)
+{
+  if (name == "characterSelectParam.xfbin") return QStringLiteral("ui/max/select");
+  if (name == "costumeParam.bin.xfbin") return QStringLiteral("rpg/param");
+  return QStringLiteral("spc");
+}
+
+// 追加后需要把 CharacodeID 字段改成新码的表（偏移都是 0x00）
+bool needsCharField(const QString& name)
+{
+  static const QSet<QString> s = {
+      "appearanceAnm.xfbin", "costumeBreakParam.xfbin",
+      "playerDoubleEffectParam.xfbin", "player_icon.xfbin",
+      "skillCustomizeParam.xfbin", "spSkillCustomizeParam.xfbin",
+      "skillIndexSettingParam.xfbin", "supportActionParam.xfbin",
+      "supportSkillRecoverySpeedParam.xfbin", "spTypeSupportParam.xfbin",
+  };
+  return s.contains(name);
+}
+
+// ---------------------------------------------------------------- 字节工具
+quint32 be32(const QByteArray& b, int off)
+{
+  if (off < 0 || off + 4 > b.size()) return 0;
+  quint32 v = 0;
+  std::memcpy(&v, b.constData() + off, 4);
+  return ((v & 0xFF) << 24) | ((v & 0xFF00) << 8) | ((v >> 24) & 0xFF) |
+         ((v >> 8) & 0xFF00);
+}
+quint32 le32(const QByteArray& b, int off)
+{
+  if (off < 0 || off + 4 > b.size()) return 0;
+  quint32 v = 0;
+  std::memcpy(&v, b.constData() + off, 4);
+  return v;
+}
+void putBE32(QByteArray& b, int off, quint32 v)
+{
+  if (off < 0 || off + 4 > b.size()) return;
+  const uchar p[4] = {static_cast<uchar>(v >> 24), static_cast<uchar>(v >> 16),
+                      static_cast<uchar>(v >> 8), static_cast<uchar>(v)};
+  std::memcpy(b.data() + off, p, 4);
+}
+void putLE32(QByteArray& b, int off, quint32 v)
+{
+  if (off < 0 || off + 4 > b.size()) return;
+  std::memcpy(b.data() + off, &v, 4);
+}
+void putI32(QByteArray& b, int off, qint32 v)
+{
+  putLE32(b, off, static_cast<quint32>(v));
+}
+
+/// 靠版本号定位参数区 SOF
+int locateSof(const QByteArray& b, int* ver, int* count)
+{
+  for (int sof = 0x100; sof + 16 <= b.size() && sof < 0x400; sof += 4) {
+    const quint32 v = le32(b, sof);
+    if (v == 1000 || v == 1001 || v == 1002) {
+      const quint32 c = le32(b, sof + 4);
+      if (c > 0 && c < 40000) {
+        if (ver) *ver = static_cast<int>(v);
+        if (count) *count = static_cast<int>(c);
+        return sof;
+      }
+    }
+  }
+  return -1;
+}
+
+/// 从偏移读 NUL 结尾的 ASCII 串；非可打印返回空
+QByteArray stringAt(const QByteArray& b, int pos)
+{
+  if (pos < 0 || pos >= b.size()) return QByteArray();
+  int e = pos;
+  while (e < b.size() && b.at(e) != 0) ++e;
+  if (e == b.size() || e == pos) return QByteArray();
+  const QByteArray s = b.mid(pos, e - pos);
+  for (char c : s) {
+    const uchar u = static_cast<uchar>(c);
+    if (u < 32 || u >= 127) return QByteArray();
+  }
+  return s;
+}
+
+/// 探测字符串指针字段（条目多，统计可靠）
+std::vector<int> detectStringFields(const QByteArray& raw, int sof, int count, int rec)
+{
+  std::vector<int> out;
+  const int entries = sof + 0x10;
+  const qint64 poolLo = static_cast<qint64>(entries) + static_cast<qint64>(count) * rec;
+  for (int fo = 0; fo + 4 <= rec; fo += 4) {
+    int hit = 0;
+    for (int i = 0; i < count; ++i) {
+      const int p = entries + i * rec + fo;
+      const quint32 off = le32(raw, p);
+      if (!off || off > 0x01000000) continue;
+      const qint64 t = static_cast<qint64>(p) + off;
+      if (t < poolLo || t >= raw.size() - 2) continue;
+      const uchar c = static_cast<uchar>(raw.at(static_cast<int>(t)));
+      if (c >= 32 && c < 127) ++hit;
+    }
+    if (hit >= count * 0.9) out.push_back(fo);
+  }
+  return out;
+}
+
+/// 头部需 bump 的长度字段取值集合
+QSet<quint32> sizeTargets(const QByteArray& base, int n, int rec, int poolLen)
+{
+  const quint32 b = static_cast<quint32>(n * rec);
+  QSet<quint32> vals{b, b + 4, b + 8, b + 0x10, b + 0x14};
+  if (poolLen > 0) {
+    vals.insert(b + static_cast<quint32>(poolLen) + 0x10);
+    vals.insert(b + static_cast<quint32>(poolLen) + 0x14);
+  }
+  QSet<quint32> out;
+  for (quint32 v : vals) {
+    if (v > 0) out.insert(v);
+  }
+  return out;
+}
+
+/// 合并一张表：base + frag -> out；返回新增记录数，失败返回 -1
+int mergeTable(const QString& path, const QString& fragPath, const QString& outPath,
+               QString* err)
+{
+  QByteArray base, frag;
+  {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) { *err = "base open failed: " + path; return -1; }
+    base = f.readAll();
+  }
+  {
+    QFile f(fragPath);
+    if (!f.open(QIODevice::ReadOnly)) { *err = "frag open failed: " + fragPath; return -1; }
+    frag = f.readAll();
+  }
+  const auto it = specs().find(QFileInfo(path).fileName());
+  if (it == specs().end()) { *err = "no spec: " + QFileInfo(path).fileName(); return -1; }
+  const TableSpec& spec = it->second;
+
+  int bver = 0, bn = 0, fver = 0, fn = 0;
+  const int bsof = locateSof(base, &bver, &bn);
+  const int fsof = locateSof(frag, &fver, &fn);
+  if (bsof < 0 || fsof < 0) { *err = "locate failed: " + QFileInfo(path).fileName(); return -1; }
+
+  const int rec = spec.rec;
+  const int bEntries = bsof + 0x10;
+  const int fEntries = fsof + 0x10;
+  const qint64 bPool64 = static_cast<qint64>(bEntries) + static_cast<qint64>(bn) * rec;
+  if (bPool64 >= base.size() || bPool64 < 0) {
+    *err = "pool OOB: " + QFileInfo(path).fileName(); return -1;
+  }
+  const int bPool = static_cast<int>(bPool64);
+
+  std::vector<int> sfields;
+  if (spec.fieldsKnown) {
+    sfields = spec.strFields;
+  } else {
+    sfields = detectStringFields(base, bsof, bn, rec);
+  }
+
+  const int delta = fn * rec;
+  QByteArray entries = base.mid(bEntries, bPool - bEntries);
+  // 基表所有字符串指针平移 delta
+  for (int i = 0; i < bn; ++i) {
+    for (int fo : sfields) {
+      const int p = i * rec + fo;
+      if (p + 4 > entries.size()) continue;
+      const quint32 off = le32(entries, p);
+      if (off && off < 0x01000000) putLE32(entries, p, off + static_cast<quint32>(delta));
+    }
+  }
+
+  // 池字节（排除尾部 20 字节）
+  const int tailLen = spec.hasPool ? TAIL : 0;
+  const int poolEnd = base.size() - tailLen;
+  if (poolEnd < bPool) { *err = "pool end bad: " + QFileInfo(path).fileName(); return -1; }
+  const QByteArray poolBytes = base.mid(bPool, poolEnd - bPool);
+
+  // 碎片记录 + 新字符串
+  QByteArray fragEntries = frag.mid(fEntries, delta);
+  QByteArray added;
+  for (int i = 0; i < fn; ++i) {
+    const int rb = i * rec;
+    for (int fo : sfields) {
+      const int p = rb + fo;
+      if (p + 4 > fragEntries.size()) continue;
+      const quint32 off = le32(fragEntries, p);
+      if (!off) continue;
+      const int src = fEntries + rb + fo + static_cast<int>(off);
+      const QByteArray s = stringAt(frag, src);
+      if (s.isEmpty()) continue;
+      const int newPos = bPool + delta + poolBytes.size() + added.size();
+      const qint64 rel = static_cast<qint64>(newPos) -
+                         (static_cast<qint64>(bEntries) + static_cast<qint64>(bn + i) * rec + fo);
+      putLE32(fragEntries, p, static_cast<quint32>(rel));
+      added.append(s);
+      added.append('\0');
+    }
+  }
+
+  QByteArray out;
+  out.reserve(bEntries + entries.size() + fragEntries.size() + poolBytes.size() +
+              added.size() + tailLen);
+  out.append(base.left(bEntries));
+  out.append(entries);
+  out.append(fragEntries);
+  out.append(poolBytes);
+  out.append(added);
+  if (tailLen) out.append(base.right(tailLen));
+
+  // 更新记录数
+  putLE32(out, bsof + 4, static_cast<quint32>(bn + fn));
+
+  // 更新头部长度字段
+  const int poolLen = poolBytes.size() + added.size();
+  const QSet<quint32> targets = sizeTargets(base, bn, rec, spec.hasPool ? poolLen : 0);
+  const int d = delta + added.size();
+  for (int o = 0x10; o <= bsof + 8; o += 4) {
+    if (o + 4 > out.size()) break;
+    const quint32 bev = be32(base, o);
+    const quint32 lev = le32(base, o);
+    if (targets.contains(bev)) putBE32(out, o, bev + static_cast<quint32>(d));
+    if (targets.contains(lev) && lev != bev) putLE32(out, o, lev + static_cast<quint32>(d));
+  }
+
+  QFile fo(outPath);
+  if (!fo.open(QIODevice::WriteOnly)) { *err = "write failed: " + outPath; return -1; }
+  fo.write(out);
+  return fn;
+}
+
+/// characode 表：追加 4 字节内联码（无版本号字段）
+bool mergeCharacode(const QString& basePath, const QString& code, const QString& outPath,
+                    QString* err)
+{
+  QByteArray b;
+  {
+    QFile f(basePath);
+    if (!f.open(QIODevice::ReadOnly)) { *err = "characode base open failed"; return false; }
+    b = f.readAll();
+  }
+  const int h = static_cast<int>(be32(b, 0x10));
+  const int sof = 0x34 + h;
+  if (sof + 8 > b.size()) { *err = "characode sof OOB"; return false; }
+  const int n = static_cast<int>(le32(b, sof + 4));
+  const int e = sof + 8;
+  const int end = e + n * 8;
+  if (end > b.size()) { *err = "characode entries OOB"; return false; }
+
+  // 已存在则跳过
+  QSet<QByteArray> exist;
+  for (int i = 0; i < n; ++i) exist.insert(b.mid(e + i * 8, 4));
+  QByteArray key(code.toUtf8());
+  if (key.size() > 4) key = key.left(4);
+  while (key.size() < 4) key.append('\0');
+  if (exist.contains(key)) {
+    QFile o(outPath);
+    if (o.open(QIODevice::WriteOnly)) o.write(b);
+    return true;
+  }
+
+  QByteArray out = b;
+  out.insert(end, key + QByteArray(4, '\0'));
+  const int m = n + 1;
+  putLE32(out, sof + 4, static_cast<quint32>(m));
+  const QSet<quint32> targets = sizeTargets(b, n, 8, 0);
+  const int d = 8;
+  for (int o = 0x10; o <= sof + 8; o += 4) {
+    if (o + 4 > out.size()) break;
+    const quint32 bev = be32(b, o);
+    const quint32 lev = le32(b, o);
+    if (targets.contains(bev)) putBE32(out, o, bev + d);
+    if (targets.contains(lev) && lev != bev) putLE32(out, o, lev + d);
+  }
+  QFile o(outPath);
+  if (!o.open(QIODevice::WriteOnly)) { *err = "characode write failed"; return false; }
+  o.write(out);
+  return true;
+}
+
+/// 读表记录数
+int tableCount(const QString& path)
+{
+  QFile f(path);
+  if (!f.open(QIODevice::ReadOnly)) return 0;
+  const QByteArray b = f.readAll();
+  int n = 0;
+  const int sof = locateSof(b, nullptr, &n);
+  if (sof >= 0) return n;
+  const int h = static_cast<int>(be32(b, 0x10));
+  return static_cast<int>(le32(b, 0x34 + h + 4));
+}
+
+/// 从碎片推断新角色码（对比基表 characode）
+QString fragCharacode(const QString& fragRoot, const QString& baseCharacode)
+{
+  const QString p = fragRoot + QStringLiteral("/spc/characode.bin.xfbin");
+  if (!QFileInfo::exists(p) || !QFileInfo::exists(baseCharacode)) return QString();
+  QByteArray b, q;
+  { QFile f(baseCharacode); if (!f.open(QIODevice::ReadOnly)) return QString(); b = f.readAll(); }
+  { QFile f(p); if (!f.open(QIODevice::ReadOnly)) return QString(); q = f.readAll(); }
+  const int h = static_cast<int>(be32(b, 0x10));
+  const int sof = 0x34 + h;
+  const int n = static_cast<int>(le32(b, sof + 4));
+  QSet<QByteArray> baseCodes;
+  for (int i = 0; i < n; ++i) baseCodes.insert(b.mid(sof + 8 + i * 8, 4));
+  const int h2 = static_cast<int>(be32(q, 0x10));
+  const int sof2 = 0x34 + h2;
+  const int n2 = static_cast<int>(le32(q, sof2 + 4));
+  for (int i = 0; i < n2; ++i) {
+    const QByteArray raw = q.mid(sof2 + 8 + i * 8, 4);
+    if (baseCodes.contains(raw)) continue;
+    bool printable = true;
+    for (char c : raw) {
+      const uchar u = static_cast<uchar>(c);
+      if (u && (u < 32 || u >= 127)) { printable = false; break; }
+    }
+    if (printable) {
+      QByteArray code = raw;
+      while (code.size() > 1 && code.at(code.size() - 1) == 0) code.chop(1);
+      return QString::fromUtf8(code);
+    }
+  }
+  return QString();
+}
+
+/// 连续相同值算一组
+std::vector<int> groupIndex(const std::vector<qint32>& seq)
+{
+  std::vector<int> out;
+  int gid = -1;
+  qint32 prev = 0;
+  bool first = true;
+  for (qint32 v : seq) {
+    if (first || v != prev) { ++gid; prev = v; first = false; }
+    out.push_back(gid);
+  }
+  return out;
+}
+
+/// 读取启用模组名（只收 '+'）
+QStringList enabledMods(const QString& basePath, const QString& profile)
+{
+  QStringList out;
+  QFile f(basePath + QStringLiteral("/profiles/") + profile + QStringLiteral("/modlist.txt"));
+  if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return out;
+  const QString text = QString::fromUtf8(f.readAll());
+  for (const QString& raw : text.split(QLatin1Char('\n'))) {
+    const QString line = raw.trimmed();
+    if (line.startsWith(QLatin1Char('+'))) {
+      const QString name = line.mid(1).trimmed();
+      if (!name.isEmpty()) out.append(name);
+    }
+  }
+  return out;
+}
+
+/// 找模组的 ADD 碎片根：Characters/<id>/data.nsc_shadowed
+QString fragRootOf(const QString& modDir)
+{
+  const QString ch = modDir + QStringLiteral("/Characters");
+  if (!QFileInfo(ch).isDir()) return QString();
+  QStringList subs = QDir(ch).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+  for (const QString& s : subs) {
+    const QString d = ch + QStringLiteral("/") + s + QStringLiteral("/data.nsc_shadowed");
+    if (QFileInfo(d + QStringLiteral("/spc/playerSettingParam.bin.xfbin")).isFile()) {
+      return d;
+    }
+  }
+  return QString();
+}
+
+/// 打包 CPK：调用 YACpkTool.exe（-P -i stage -o cpk）
+bool packCpk(const QString& yac, const QString& stage, const QString& cpk, QString* err)
+{
+  if (QFileInfo::exists(cpk)) QFile::remove(cpk);
+  QProcess p;
+  QStringList args{"-P", "-i", stage, "-o", cpk};
+#ifdef Q_OS_WIN
+  // YACpkTool 是 .NET 控制台程序，MO2 无控制台时 Console.CursorTop 会抛异常；
+  // 必须给它新建一个控制台。
+  p.setCreateProcessArgumentsModifier(
+      [](QProcess::CreateProcessArguments* a) { a->flags |= CREATE_NEW_CONSOLE; });
+#endif
+  p.start(yac, args);
+  if (!p.waitForStarted(30000)) {
+    *err = "YACpkTool start failed";
+    return false;
+  }
+  if (!p.waitForFinished(180000)) {
+    p.kill();
+    *err = "YACpkTool timeout";
+    return false;
+  }
+  return QFileInfo::exists(cpk) && QFileInfo(cpk).size() > 0;
+}
+
+/// 散铺资源（跳过参数表——它们由 CPK 统一提供）
+int scatterAssets(const QString& modDir, const QString& data32,
+                  const QSet<QString>& paramNames, QStringList* errors)
+{
+  static const QSet<QString> skipDirs = {"data.nsc_shadowed", "Screenshots", "Resources",
+                                         ".workbuddy", ".git", "__pycache__", "moddingapi"};
+  static const QSet<QString> skipFiles = {"meta.ini", "thumbnail.png", "nsc_mod.json"};
+  static const QSet<QString> assetRoots = {"spc", "spcload", "skill", "sound", "ui",
+                                           "rpg", "effect", "pt", "bossNrt"};
+  int n = 0;
+  QDirIterator it(modDir, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+  while (it.hasNext()) {
+    const QString src = it.next();
+    const QFileInfo fi(src);
+    if (skipDirs.contains(fi.fileName())) continue;
+    // 路径中含跳过目录
+    bool skip = false;
+    const QString rel = QDir(modDir).relativeFilePath(src);
+    const QStringList parts = rel.split(QLatin1Char('/'));
+    for (const QString& part : parts) {
+      if (skipDirs.contains(part) || part.startsWith(QStringLiteral("__nsc_expand_"))) {
+        skip = true;
+        break;
+      }
+    }
+    if (skip) continue;
+    if (skipFiles.contains(fi.fileName()) || paramNames.contains(fi.fileName())) continue;
+    if (parts.isEmpty() || !assetRoots.contains(parts.first())) continue;
+    const QString dst = data32 + QStringLiteral("/") + rel;
+    QDir().mkpath(QFileInfo(dst).absolutePath());
+    if (QFile::exists(dst)) QFile::remove(dst);
+    if (QFile::copy(src, dst)) ++n;
+    else errors->append("scatter failed: " + rel);
+  }
+  return n;
+}
+
+}  // namespace
+
+QString findToolchain(const QString& basePath)
+{
+  // basePath 是 MO2 实例根（可能含 NARUTO X BORUTO 子目录）
+  const QString candidate = basePath + QStringLiteral("/mod-tools/toolchain") +
+                            QStringLiteral("/nsc_2.0.1.1_ex/net10.0-windows10.0.26100.0") +
+                            QStringLiteral("/ParamFiles/NSC");
+  if (QFileInfo(candidate + QStringLiteral("/characterSelectParam.xfbin")).isFile()) {
+    return candidate;
+  }
+  // 从 <MO2>/NARUTO X BORUTO 回到 MO2 根
+  const QFileInfo bi(basePath);
+  const QString parent = bi.absolutePath();
+  const QString candidate2 = parent + QStringLiteral("/mod-tools/toolchain") +
+                             QStringLiteral("/nsc_2.0.1.1_ex/net10.0-windows10.0.26100.0") +
+                             QStringLiteral("/ParamFiles/NSC");
+  if (QFileInfo(candidate2 + QStringLiteral("/characterSelectParam.xfbin")).isFile()) {
+    return candidate2;
+  }
+  return QString();
+}
+
+QString findYacCpkTool(const QString& basePath)
+{
+  const QStringList roots = {
+      basePath + QStringLiteral("/mod-tools/toolchain"),
+      QFileInfo(basePath).absolutePath() + QStringLiteral("/mod-tools/toolchain")};
+  for (const QString& root : roots) {
+    if (!QFileInfo(root).isDir()) continue;
+    QDirIterator it(root, QStringList{QStringLiteral("YACpkTool.exe")},
+                    QDir::Files, QDirIterator::Subdirectories);
+    if (it.hasNext()) return it.next();
+  }
+  return QString();
+}
+
+Result compile(const QString& basePath, const QString& profile,
+               const QString& gameRoot, const QString& backupRoot)
+{
+  Result r;
+  const QString tc = findToolchain(basePath);
+  if (tc.isEmpty()) {
+    r.errors.append("NSC toolchain base tables not found");
+    return r;
+  }
+
+  const QStringList mods = enabledMods(basePath, profile);
+  // 工作目录
+  const QString work = backupRoot + QStringLiteral("/nsc_compile");
+  QDir().mkpath(work);
+  const QString rosterWork = work + QStringLiteral("/roster");
+  if (QFileInfo(rosterWork).isDir()) QDir(rosterWork).removeRecursively();
+  QDir().mkpath(rosterWork);
+
+  // 找启用的 ADD 模组
+  struct AddMod {
+    QString name;
+    QString dir;
+    QString frag;
+    QString code;
+  };
+  std::vector<AddMod> addMods;
+  for (const QString& name : mods) {
+    const QString md = basePath + QStringLiteral("/mods/") + name;
+    if (!QFileInfo(md).isDir()) continue;
+    const QString frag = fragRootOf(md);
+    if (frag.isEmpty()) continue;
+    const QString code = fragCharacode(frag, tc + QStringLiteral("/characode.bin.xfbin"));
+    if (code.isEmpty()) continue;
+    addMods.push_back({name, md, frag, code});
+  }
+  r.addMods = static_cast<int>(addMods.size());
+
+  // 当前名单表映射：表名 -> 路径（初始都是基表）
+  std::map<QString, QString> cur;
+  for (const QString& t : mergeTableNames()) {
+    const QString src = tc + QStringLiteral("/") + t;
+    if (QFileInfo::exists(src)) cur[t] = src;
+  }
+  const int baseCharCount = tableCount(tc + QStringLiteral("/characode.bin.xfbin"));
+  int nextId = baseCharCount + 1;
+  int seq = 0;
+
+  for (const AddMod& m : addMods) {
+    const int cid = nextId++;
+    // characode
+    {
+      ++seq;
+      const QString dst = rosterWork + QStringLiteral("/s") +
+                          QString::number(seq, 10).rightJustified(3, QLatin1Char('0')) +
+                          QStringLiteral("/characode.bin.xfbin");
+      QDir().mkpath(QFileInfo(dst).absolutePath());
+      QString err;
+      if (!mergeCharacode(cur["characode.bin.xfbin"], m.code, dst, &err)) {
+        r.errors.append(m.name + ": " + err);
+        continue;
+      }
+      cur["characode.bin.xfbin"] = dst;
+    }
+    // playerSettingParam
+    std::vector<qint32> pspIds;
+    {
+      const QString t = QStringLiteral("playerSettingParam.bin.xfbin");
+      const QString fp = m.frag + QStringLiteral("/") + fragSub(t) + QStringLiteral("/") + t;
+      if (QFileInfo::exists(fp)) {
+        ++seq;
+        const QString dst = rosterWork + QStringLiteral("/s") +
+                            QString::number(seq, 10).rightJustified(3, QLatin1Char('0')) +
+                            QStringLiteral("/") + t;
+        QDir().mkpath(QFileInfo(dst).absolutePath());
+        const int before = tableCount(cur[t]);
+        QString err;
+        const int added = mergeTable(cur[t], fp, dst, &err);
+        if (added < 0) { r.errors.append(m.name + " psp: " + err); }
+        else {
+          // 修正 PSP 字段
+          QByteArray b;
+          { QFile f(dst); f.open(QIODevice::ReadOnly); b = f.readAll(); }
+          // 基表的最大 PSP_ID
+          int maxId = 0;
+          {
+            QFile f(cur[t]);
+            if (f.open(QIODevice::ReadOnly)) {
+              const QByteArray bb = f.readAll();
+              int sof = locateSof(bb, nullptr, nullptr);
+              if (sof >= 0) {
+                const int ent = sof + 0x10;
+                for (int i = 0; i < before; ++i) {
+                  const qint32 id = static_cast<qint32>(le32(bb, ent + i * 0x40));
+                  if (id > maxId) maxId = id;
+                }
+              }
+            }
+          }
+          const int first = maxId + 1;
+          int sof = locateSof(b, nullptr, nullptr);
+          if (sof >= 0) {
+            const int ent = sof + 0x10;
+            const int after = tableCount(dst);
+            for (int i = before; i < after; ++i) {
+              const int e = ent + i * 0x40;
+              const qint32 pid = maxId + 1 + (i - before);
+              pspIds.push_back(pid);
+              putI32(b, e + 0x00, pid);
+              putI32(b, e + 0x04, cid);
+              putI32(b, e + 0x30, -1);
+              const qint32 main = static_cast<qint32>(le32(b, e + 0x34));
+              if (main != -1) putI32(b, e + 0x34, first);
+            }
+            QFile o(dst);
+            if (o.open(QIODevice::WriteOnly)) o.write(b);
+          }
+          cur[t] = dst;
+          r.fragmentsMerged++;
+          r.recordsAdded += added;
+        }
+      }
+    }
+    // costumeParam / costumeBreakColorParam（按原 PSP 分组重映射）
+    for (const QString t : {QStringLiteral("costumeParam.bin.xfbin"),
+                            QStringLiteral("costumeBreakColorParam.xfbin")}) {
+      const QString fp = m.frag + QStringLiteral("/") + fragSub(t) + QStringLiteral("/") + t;
+      if (!QFileInfo::exists(fp) || pspIds.empty()) continue;
+      ++seq;
+      const QString dst = rosterWork + QStringLiteral("/s") +
+                          QString::number(seq, 10).rightJustified(3, QLatin1Char('0')) +
+                          QStringLiteral("/") + t;
+      QDir().mkpath(QFileInfo(dst).absolutePath());
+      QString err;
+      const int added = mergeTable(cur[t], fp, dst, &err);
+      if (added < 0) { r.errors.append(m.name + " " + t + ": " + err); continue; }
+      // 分组重映射
+      {
+        QByteArray b;
+        { QFile f(dst); f.open(QIODevice::ReadOnly); b = f.readAll(); }
+        QByteArray fq;
+        { QFile f(fp); f.open(QIODevice::ReadOnly); fq = f.readAll(); }
+        const int rec = specs().at(t).rec;
+        const int fo = (t == QStringLiteral("costumeParam.bin.xfbin")) ? 0x0C : 0x00;
+        int fsof = locateSof(fq, nullptr, nullptr);
+        int fn = tableCount(fp);
+        std::vector<qint32> seqv;
+        if (fsof >= 0) {
+          for (int i = 0; i < fn; ++i)
+            seqv.push_back(static_cast<qint32>(le32(fq, fsof + 0x10 + i * rec + fo)));
+        }
+        const std::vector<int> gi = groupIndex(seqv);
+        const int before = tableCount(cur[t]);
+        int sof = locateSof(b, nullptr, nullptr);
+        if (sof >= 0) {
+          for (size_t k = 0; k < gi.size(); ++k) {
+            if (gi[k] >= 0 && static_cast<size_t>(gi[k]) < pspIds.size()) {
+              putI32(b, sof + 0x10 + (before + static_cast<int>(k)) * rec + fo,
+                     pspIds[gi[k]]);
+            }
+          }
+          QFile o(dst);
+          if (o.open(QIODevice::WriteOnly)) o.write(b);
+        }
+      }
+      cur[t] = dst;
+      r.fragmentsMerged++;
+      r.recordsAdded += added;
+    }
+    // characterSelectParam
+    {
+      const QString t = QStringLiteral("characterSelectParam.xfbin");
+      const QString fp = m.frag + QStringLiteral("/") + fragSub(t) + QStringLiteral("/") + t;
+      if (QFileInfo::exists(fp)) {
+        ++seq;
+        const QString dst = rosterWork + QStringLiteral("/s") +
+                            QString::number(seq, 10).rightJustified(3, QLatin1Char('0')) +
+                            QStringLiteral("/") + t;
+        QDir().mkpath(QFileInfo(dst).absolutePath());
+        QString err;
+        const int added = mergeTable(cur[t], fp, dst, &err);
+        if (added < 0) { r.errors.append(m.name + " select: " + err); }
+        else {
+          // Page = 最大页, Slot = 第一个空槽
+          QByteArray b;
+          { QFile f(dst); f.open(QIODevice::ReadOnly); b = f.readAll(); }
+          const int sof = locateSof(b, nullptr, nullptr);
+          const int before = tableCount(cur[t]);
+          const int after = tableCount(dst);
+          if (sof >= 0) {
+            const int ent = sof + 0x10;
+            QSet<QPair<int, int>> used;
+            int page = 0;
+            for (int i = 0; i < before; ++i) {
+              const int e = ent + i * 0x140;
+              const int pg = static_cast<int>(le32(b, e + 0x08));
+              const int sl = static_cast<int>(le32(b, e + 0x0C));
+              used.insert(qMakePair(pg, sl));
+              if (pg > page) page = pg;
+            }
+            int slot = 1;
+            while (used.contains(qMakePair(page, slot))) {
+              ++slot;
+              if (slot == 25) { ++page; slot = 1; }
+            }
+            for (int i = before; i < after; ++i) {
+              const int e = ent + i * 0x140;
+              putLE32(b, e + 0x08, static_cast<quint32>(page));
+              putLE32(b, e + 0x0C, static_cast<quint32>(slot));
+              putLE32(b, e + 0x10, static_cast<quint32>(i - before));
+            }
+            QFile o(dst);
+            if (o.open(QIODevice::WriteOnly)) o.write(b);
+          }
+          cur[t] = dst;
+          r.fragmentsMerged++;
+          r.recordsAdded += added;
+        }
+      }
+    }
+    // 其余技能/外观表
+    for (const QString& t : mergeTableNames()) {
+      if (t == QStringLiteral("characode.bin.xfbin") ||
+          t == QStringLiteral("playerSettingParam.bin.xfbin") ||
+          t == QStringLiteral("costumeParam.bin.xfbin") ||
+          t == QStringLiteral("costumeBreakColorParam.xfbin") ||
+          t == QStringLiteral("characterSelectParam.xfbin")) {
+        continue;
+      }
+      const QString fp = m.frag + QStringLiteral("/") + fragSub(t) + QStringLiteral("/") + t;
+      if (!QFileInfo::exists(fp)) continue;
+      ++seq;
+      const QString dst = rosterWork + QStringLiteral("/s") +
+                          QString::number(seq, 10).rightJustified(3, QLatin1Char('0')) +
+                          QStringLiteral("/") + t;
+      QDir().mkpath(QFileInfo(dst).absolutePath());
+      QString err;
+      const int added = mergeTable(cur[t], fp, dst, &err);
+      if (added < 0) { r.errors.append(m.name + " " + t + ": " + err); continue; }
+      if (needsCharField(t)) {
+        QByteArray b;
+        { QFile f(dst); f.open(QIODevice::ReadOnly); b = f.readAll(); }
+        const int sof = locateSof(b, nullptr, nullptr);
+        const int before = tableCount(cur[t]);
+        const int after = tableCount(dst);
+        const int rec = specs().at(t).rec;
+        if (sof >= 0) {
+          for (int i = before; i < after; ++i)
+            putI32(b, sof + 0x10 + i * rec + 0x00, cid);
+          QFile o(dst);
+          if (o.open(QIODevice::WriteOnly)) o.write(b);
+        }
+      }
+      cur[t] = dst;
+      r.fragmentsMerged++;
+      r.recordsAdded += added;
+    }
+  }
+
+  // 组装 26 张表 stage
+  const QString stage = work + QStringLiteral("/param_files");
+  if (QFileInfo(stage).isDir()) QDir(stage).removeRecursively();
+  int staged = 0;
+  QSet<QString> paramNames;
+  for (const TableRef& tr : allTables()) {
+    const QString name = QString::fromUtf8(tr.name);
+    paramNames.insert(name);
+    const QString src = cur.count(name) ? cur[name] : (tc + QStringLiteral("/") + name);
+    if (!QFileInfo::exists(src)) continue;
+    const QString dst = stage + QStringLiteral("/data/") + QString::fromUtf8(tr.sub) +
+                        QStringLiteral("/") + name;
+    QDir().mkpath(QFileInfo(dst).absolutePath());
+    if (QFile::copy(src, dst)) ++staged;
+  }
+  r.tablesStaged = staged;
+
+  // 打包 CPK
+  const QString yac = findYacCpkTool(basePath);
+  if (yac.isEmpty()) {
+    r.errors.append("YACpkTool.exe not found");
+    return r;
+  }
+  const QString cpk = work + QStringLiteral("/param_files.cpk");
+  QString packErr;
+  if (!packCpk(yac, stage, cpk, &packErr)) {
+    r.errors.append("CPK pack failed: " + packErr);
+    return r;
+  }
+  r.cpkPath = cpk;
+
+  // 散铺资源
+  const QString data32 = gameRoot + QStringLiteral("/data_win32");
+  QDir().mkpath(data32);
+  for (const AddMod& m : addMods) {
+    r.assetsScattered += scatterAssets(m.dir, data32, paramNames, &r.errors);
+  }
+
+  // 部署 CPK + info 到 moddingapi
+  const QString api = gameRoot + QStringLiteral("/moddingapi/mods/base_game");
+  QDir().mkpath(api);
+  if (QFileInfo::exists(api + QStringLiteral("/param_files.cpk")))
+    QFile::remove(api + QStringLiteral("/param_files.cpk"));
+  QFile::copy(cpk, api + QStringLiteral("/param_files.cpk"));
+  QFile info(api + QStringLiteral("/param_files.cpk.info"));
+  if (info.open(QIODevice::WriteOnly)) {
+    const uchar d[8] = {0x22, 0, 0, 0, 1, 0, 0, 0};
+    info.write(reinterpret_cast<const char*>(d), 8);
+  }
+  r.ok = true;
+  return r;
+}
+
+}  // namespace Cpk
+}  // namespace nsc

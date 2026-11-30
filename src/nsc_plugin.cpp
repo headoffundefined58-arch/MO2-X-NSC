@@ -27,6 +27,7 @@
 #include "nsc_payload.h"
 #include "nsc_merge.h"
 #include "nsc_meta.h"
+#include "nsc_cpk.h"
 #include "versioninfo.h"
 
 namespace {
@@ -108,7 +109,7 @@ QString NscInstaller::description() const
 
 MOBase::VersionInfo NscInstaller::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("1.4.0"));
+  return MOBase::VersionInfo(QStringLiteral("2.1.0"));
 }
 
 QList<MOBase::PluginSetting> NscInstaller::settings() const
@@ -413,6 +414,34 @@ void NscInstaller::runCompileBeforeRun()
               .arg(payloadMods)
               .arg(metaMods));
 
+  // ---- 原生步骤 2.8：编译「共用名单表 + CPK」（ADD 型新忍者）----
+  // 非原版忍者（新 characode）不能只靠散铺资源：必须注册进全局名单表。
+  // 这里把当前 profile 启用的 ADD 模组碎片合并进共用名单表，打成 param_files.cpk，
+  // 由 moddingapi 的 CPKLoader 挂载。禁用模组不参与合并 => 名单表自动剔除它。
+  // 全程 C++，无 Python、无 NSC 管理器依赖。
+  {
+    const QString gameRoot = gameRootPath();
+    if (!gameRoot.isEmpty()) {
+      const nsc::Cpk::Result cpk = nsc::Cpk::compile(base, profile, gameRoot, backup);
+      logLine(QStringLiteral("  cpk: add mods=%1, fragments=%2, records +%3, "
+                             "tables=%4, assets=%5, ok=%6")
+                  .arg(cpk.addMods)
+                  .arg(cpk.fragmentsMerged)
+                  .arg(cpk.recordsAdded)
+                  .arg(cpk.tablesStaged)
+                  .arg(cpk.assetsScattered)
+                  .arg(cpk.ok ? QStringLiteral("yes") : QStringLiteral("no")));
+      if (!cpk.cpkPath.isEmpty()) {
+        logLine(QStringLiteral("  cpk: built ") + cpk.cpkPath);
+      }
+      for (const QString& e : cpk.errors.mid(0, 8)) {
+        logLine(QStringLiteral("  cpk: WARN ") + e);
+      }
+    } else {
+      logLine(QStringLiteral("  cpk: SKIP (game root unknown)"));
+    }
+  }
+
   // ---- 原生步骤 3：修复全局参数表 ----
   // NSC 社区 mod 把编译器工作区原样打包，Characters/<id>/data 与 Models/<id>/data
   // 下是几百字节的参数表碎片。MO2 的 layout_markers 含 "data"，VFS 会把这些碎片
@@ -449,6 +478,24 @@ void NscInstaller::runCompileBeforeRun()
 
   logLine(QStringLiteral("before-run: finished (VFS + in-DLL table merge, "
                          "no physical dirs)"));
+}
+
+QString NscInstaller::gameRootPath() const
+{
+  if (!m_Organizer) {
+    return QString();
+  }
+  const MOBase::IPluginGame* game = m_Organizer->managedGame();
+  if (!game) {
+    return QString();
+  }
+  QString root;
+  try {
+    root = game->gameDirectory().absolutePath();
+  } catch (...) {
+    return QString();
+  }
+  return root;
 }
 
 QString NscInstaller::layoutBackupRoot() const
