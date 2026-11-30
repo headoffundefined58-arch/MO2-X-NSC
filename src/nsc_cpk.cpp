@@ -424,37 +424,62 @@ int tableCount(const QString& path)
   return static_cast<int>(le32(b, 0x34 + h + 4));
 }
 
-/// 从碎片推断新角色码（对比基表 characode）
-QString fragCharacode(const QString& fragRoot, const QString& baseCharacode)
+/// 从碎片推断新角色码（对比基表 characode）。
+/// 返回 {code, cid}：ADD 型 code 非空且是基表没有的新码；
+/// 原版加服装型 code 为空，cid = 碎片 playerSettingParam 里已有的 CharacodeID。
+struct CodeInfo {
+  QString code;   ///< 新角色码（ADD 型非空）
+  int cid = 0;    ///< CharacodeID
+  bool isAdd = false;
+};
+CodeInfo fragCodeInfo(const QString& fragRoot, const QString& baseCharacode,
+                      int baseCharCount)
 {
-  const QString p = fragRoot + QStringLiteral("/spc/characode.bin.xfbin");
-  if (!QFileInfo::exists(p) || !QFileInfo::exists(baseCharacode)) return QString();
-  QByteArray b, q;
-  { QFile f(baseCharacode); if (!f.open(QIODevice::ReadOnly)) return QString(); b = f.readAll(); }
-  { QFile f(p); if (!f.open(QIODevice::ReadOnly)) return QString(); q = f.readAll(); }
-  const int h = static_cast<int>(be32(b, 0x10));
-  const int sof = 0x34 + h;
-  const int n = static_cast<int>(le32(b, sof + 4));
-  QSet<QByteArray> baseCodes;
-  for (int i = 0; i < n; ++i) baseCodes.insert(b.mid(sof + 8 + i * 8, 4));
-  const int h2 = static_cast<int>(be32(q, 0x10));
-  const int sof2 = 0x34 + h2;
-  const int n2 = static_cast<int>(le32(q, sof2 + 4));
-  for (int i = 0; i < n2; ++i) {
-    const QByteArray raw = q.mid(sof2 + 8 + i * 8, 4);
-    if (baseCodes.contains(raw)) continue;
-    bool printable = true;
-    for (char c : raw) {
-      const uchar u = static_cast<uchar>(c);
-      if (u && (u < 32 || u >= 127)) { printable = false; break; }
-    }
-    if (printable) {
-      QByteArray code = raw;
-      while (code.size() > 1 && code.at(code.size() - 1) == 0) code.chop(1);
-      return QString::fromUtf8(code);
+  CodeInfo info;
+  // 1) 读碎片 playerSettingParam 的 CharacodeID（+0x04）——两种类型都有
+  const QString psp = fragRoot + QStringLiteral("/spc/playerSettingParam.bin.xfbin");
+  if (QFileInfo::exists(psp)) {
+    QByteArray b;
+    { QFile f(psp); if (f.open(QIODevice::ReadOnly)) b = f.readAll(); }
+    const int sof = locateSof(b, nullptr, nullptr);
+    if (sof >= 0 && sof + 0x10 + 8 <= b.size()) {
+      info.cid = static_cast<int>(le32(b, sof + 0x10 + 0x04));
     }
   }
-  return QString();
+  // 2) 看碎片 characode 是否有基表没有的新码
+  const QString p = fragRoot + QStringLiteral("/spc/characode.bin.xfbin");
+  if (QFileInfo::exists(p) && QFileInfo::exists(baseCharacode)) {
+    QByteArray b, q;
+    { QFile f(baseCharacode); if (!f.open(QIODevice::ReadOnly)) return info; b = f.readAll(); }
+    { QFile f(p); if (!f.open(QIODevice::ReadOnly)) return info; q = f.readAll(); }
+    const int h = static_cast<int>(be32(b, 0x10));
+    const int sof = 0x34 + h;
+    const int n = static_cast<int>(le32(b, sof + 4));
+    QSet<QByteArray> baseCodes;
+    for (int i = 0; i < n; ++i) baseCodes.insert(b.mid(sof + 8 + i * 8, 4));
+    const int h2 = static_cast<int>(be32(q, 0x10));
+    const int sof2 = 0x34 + h2;
+    const int n2 = static_cast<int>(le32(q, sof2 + 4));
+    for (int i = 0; i < n2; ++i) {
+      const QByteArray raw = q.mid(sof2 + 8 + i * 8, 4);
+      if (baseCodes.contains(raw)) continue;
+      bool printable = true;
+      for (char c : raw) {
+        const uchar u = static_cast<uchar>(c);
+        if (u && (u < 32 || u >= 127)) { printable = false; break; }
+      }
+      if (printable) {
+        QByteArray code = raw;
+        while (code.size() > 1 && code.at(code.size() - 1) == 0) code.chop(1);
+        info.code = QString::fromUtf8(code);
+        info.isAdd = true;
+        info.cid = baseCharCount + 1;  // ADD 型：新索引
+        return info;
+      }
+    }
+  }
+  // 原版加服装：code 空，cid 用碎片里的现有值（如 2tnd=22）
+  return info;
 }
 
 /// 连续相同值算一组
@@ -488,16 +513,20 @@ QStringList enabledMods(const QString& basePath, const QString& profile)
   return out;
 }
 
-/// 找模组的 ADD 碎片根：Characters/<id>/data.nsc_shadowed
+/// 找模组的参数碎片根，支持两类：
+///   Characters/<id>/data.nsc_shadowed  —— ADD 新忍者（新 characode）
+///   Models/<characode>/data.nsc_shadowed —— 原版忍者加服装（现有 characode）
 QString fragRootOf(const QString& modDir)
 {
-  const QString ch = modDir + QStringLiteral("/Characters");
-  if (!QFileInfo(ch).isDir()) return QString();
-  QStringList subs = QDir(ch).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
-  for (const QString& s : subs) {
-    const QString d = ch + QStringLiteral("/") + s + QStringLiteral("/data.nsc_shadowed");
-    if (QFileInfo(d + QStringLiteral("/spc/playerSettingParam.bin.xfbin")).isFile()) {
-      return d;
+  for (const QString& top : {QStringLiteral("Characters"), QStringLiteral("Models")}) {
+    const QString root = modDir + QStringLiteral("/") + top;
+    if (!QFileInfo(root).isDir()) continue;
+    const QStringList subs = QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    for (const QString& s : subs) {
+      const QString d = root + QStringLiteral("/") + s + QStringLiteral("/data.nsc_shadowed");
+      if (QFileInfo(d + QStringLiteral("/spc/playerSettingParam.bin.xfbin")).isFile()) {
+        return d;
+      }
     }
   }
   return QString();
@@ -628,22 +657,25 @@ Result compile(const QString& basePath, const QString& profile,
   if (QFileInfo(rosterWork).isDir()) QDir(rosterWork).removeRecursively();
   QDir().mkpath(rosterWork);
 
-  // 找启用的 ADD 模组
+  // 找启用的模组（ADD 新忍者 + 原版加服装）
   struct AddMod {
     QString name;
     QString dir;
     QString frag;
-    QString code;
+    CodeInfo code;
   };
   std::vector<AddMod> addMods;
+  const int baseCharCount = tableCount(tc + QStringLiteral("/characode.bin.xfbin"));
   for (const QString& name : mods) {
     const QString md = basePath + QStringLiteral("/mods/") + name;
     if (!QFileInfo(md).isDir()) continue;
     const QString frag = fragRootOf(md);
     if (frag.isEmpty()) continue;
-    const QString code = fragCharacode(frag, tc + QStringLiteral("/characode.bin.xfbin"));
-    if (code.isEmpty()) continue;
-    addMods.push_back({name, md, frag, code});
+    const CodeInfo ci = fragCodeInfo(frag, tc + QStringLiteral("/characode.bin.xfbin"),
+                                     baseCharCount);
+    // ADD 型必须有新码；原版加服装型必须有合法 CID（>0 且 <= 基表角色数）
+    if (!ci.isAdd && (ci.cid <= 0 || ci.cid > baseCharCount + 8)) continue;
+    addMods.push_back({name, md, frag, ci});
   }
   r.addMods = static_cast<int>(addMods.size());
 
@@ -653,21 +685,21 @@ Result compile(const QString& basePath, const QString& profile,
     const QString src = tc + QStringLiteral("/") + t;
     if (QFileInfo::exists(src)) cur[t] = src;
   }
-  const int baseCharCount = tableCount(tc + QStringLiteral("/characode.bin.xfbin"));
   int nextId = baseCharCount + 1;
   int seq = 0;
 
   for (const AddMod& m : addMods) {
-    const int cid = nextId++;
-    // characode
-    {
+    // ADD 型按序分配新索引；原版加服装用碎片自带的现有 CID
+    const int cid = m.code.isAdd ? nextId++ : m.code.cid;
+    // characode：只有 ADD 新忍者才追加；原版加服装不动 characode
+    if (m.code.isAdd && !m.code.code.isEmpty()) {
       ++seq;
       const QString dst = rosterWork + QStringLiteral("/s") +
                           QString::number(seq, 10).rightJustified(3, QLatin1Char('0')) +
                           QStringLiteral("/characode.bin.xfbin");
       QDir().mkpath(QFileInfo(dst).absolutePath());
       QString err;
-      if (!mergeCharacode(cur["characode.bin.xfbin"], m.code, dst, &err)) {
+      if (!mergeCharacode(cur["characode.bin.xfbin"], m.code.code, dst, &err)) {
         r.errors.append(m.name + ": " + err);
         continue;
       }
@@ -791,8 +823,15 @@ Result compile(const QString& basePath, const QString& profile,
         QString err;
         const int added = mergeTable(cur[t], fp, dst, &err);
         if (added < 0) { r.errors.append(m.name + " select: " + err); }
+        else if (!m.code.isAdd) {
+          // 原版加服装：保留碎片作者写的 Page/Slot/CostumeIndex + CSP_code。
+          // mergeTable 已经把新记录的字段原样追加进来，无需重分配槽位。
+          cur[t] = dst;
+          r.fragmentsMerged++;
+          r.recordsAdded += added;
+        }
         else {
-          // Page = 最大页, Slot = 第一个空槽
+          // ADD 新忍者：Page = 最大页, Slot = 第一个空槽
           QByteArray b;
           { QFile f(dst); f.open(QIODevice::ReadOnly); b = f.readAll(); }
           const int sof = locateSof(b, nullptr, nullptr);
