@@ -1,4 +1,5 @@
 #include "nsc_cpk.h"
+#include "nsc_cpkwrite.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -533,42 +534,27 @@ QString fragRootOf(const QString& modDir)
   return QString();
 }
 
-/// 打包 CPK：调用 YACpkTool.exe（-P -i stage -o cpk）
-bool packCpk(const QString& yac, const QString& stage, const QString& cpk, QString* err)
+/// 打包 CPK：纯 C++ 实现（无外部工具、无 .NET 控制台依赖）。
+/// 递归收集 stage/data 下所有文件，构造 CPK。
+bool packCpk(const QString& stage, const QString& cpk, QString* err)
 {
   if (QFileInfo::exists(cpk)) QFile::remove(cpk);
-  // YACpkTool 是 .NET 控制台程序：MO2 无控制台时它读 Console.CursorTop 会抛异常，
-  // 所以必须给它 CREATE_NEW_CONSOLE。Qt 6 的 QProcess 会自动给含空格的参数加引号，
-  // 直接传参即可（不要手动再包一层引号）。
-  QProcess p;
-  // CpkMaker.dll 与 exe 同目录，设工作目录确保能加载
-  p.setWorkingDirectory(QFileInfo(yac).absolutePath());
-  p.setProcessChannelMode(QProcess::MergedChannels);
-#ifdef Q_OS_WIN
-  // YACpkTool 是 .NET 控制台程序。CREATE_NEW_CONSOLE 在 MO2（GUI 子系统）里
-  // 会给出无效句柄导致 Console.CursorTop 抛异常；用 DETACHED_PROCESS + 重定向
-  // 标准句柄，让 .NET 认为没有交互控制台，不走 CursorTop 路径。
-  p.setCreateProcessArgumentsModifier(
-      [](QProcess::CreateProcessArguments* a) {
-        a->flags |= DETACHED_PROCESS;
-      });
-#endif
-  p.start(yac, QStringList{QStringLiteral("-P"), QStringLiteral("-i"), stage,
-                           QStringLiteral("-o"), cpk});
-  if (!p.waitForStarted(30000)) {
-    *err = "YACpkTool start failed";
+  const QString dataDir = stage + QStringLiteral("/data");
+  QVector<CpkWrite::Entry> entries;
+  QDirIterator it(dataDir, QDir::Files, QDirIterator::Subdirectories);
+  while (it.hasNext()) {
+    const QString src = it.next();
+    const QString rel = QDir(dataDir).relativeFilePath(src);
+    CpkWrite::Entry e;
+    e.arcPath = QStringLiteral("data/") + rel;
+    e.srcPath = src;
+    entries.append(e);
+  }
+  if (entries.isEmpty()) {
+    *err = "no files to pack";
     return false;
   }
-  if (!p.waitForFinished(180000)) {
-    p.kill();
-    *err = "YACpkTool timeout";
-    return false;
-  }
-  if (!QFileInfo::exists(cpk) || QFileInfo(cpk).size() == 0) {
-    *err = QString::fromLocal8Bit(p.readAll()).left(300);
-    return false;
-  }
-  return true;
+  return CpkWrite::writeCpk(entries, cpk, err);
 }
 
 /// 散铺资源（跳过参数表——它们由 CPK 统一提供）
@@ -632,7 +618,7 @@ static QString releaseBaseTables(const QString& work)
   const QString dir = work + QStringLiteral("/official_base");
   QDir().mkpath(dir);
   const QStringList names = {
-      "characterSelectParam.xfbin", "costumeParam.bin.xfbin",
+      "characode.bin.xfbin", "characterSelectParam.xfbin", "costumeParam.bin.xfbin",
       "playerSettingParam.bin.xfbin", "player_icon.xfbin",
       "skillCustomizeParam.xfbin", "skillIndexSettingParam.xfbin",
       "spSkillCustomizeParam.xfbin", "supportActionParam.xfbin",
@@ -642,18 +628,6 @@ static QString releaseBaseTables(const QString& work)
     if (!releaseResource(QStringLiteral(":/nsc/base/") + name, dir, name).isEmpty()) ++n;
   }
   return n == names.size() ? dir : QString();
-}
-
-/// 释放内嵌的 CPK 打包工具（YACpkTool.exe + CpkMaker.dll）。返回 exe 路径。
-static QString releasePacker(const QString& work)
-{
-  const QString dir = work + QStringLiteral("/packer");
-  const QString exe = releaseResource(QStringLiteral(":/nsc/tools/YACpkTool.exe"),
-                                      dir, QStringLiteral("YACpkTool.exe"));
-  if (exe.isEmpty()) return QString();
-  releaseResource(QStringLiteral(":/nsc/tools/CpkMaker.dll"),
-                  dir, QStringLiteral("CpkMaker.dll"));
-  return exe;
 }
 
 QString findToolchain(const QString& basePath)
@@ -974,7 +948,8 @@ Result compile(const QString& basePath, const QString& profile,
   for (const TableRef& tr : allTables()) {
     const QString name = QString::fromUtf8(tr.name);
     paramNames.insert(name);
-    // 只覆盖官方那 9 张
+    // 只覆盖官方那 9 张；characode 仅用于 CID 判断，绝不打包（游戏本体已完整）
+    if (name == QStringLiteral("characode.bin.xfbin")) continue;
     if (!QFileInfo::exists(tc + QStringLiteral("/") + name)) continue;
     const QString src = cur.count(name) ? cur[name] : (tc + QStringLiteral("/") + name);
     if (!QFileInfo::exists(src)) continue;
@@ -985,16 +960,10 @@ Result compile(const QString& basePath, const QString& profile,
   }
   r.tablesStaged = staged;
 
-  // 打包工具：优先内嵌（自带 CpkMaker.dll，不依赖外部 toolchain）
-  QString yac = releasePacker(work);
-  if (yac.isEmpty()) yac = findYacCpkTool(basePath);
-  if (yac.isEmpty()) {
-    r.errors.append("CPK packer not available");
-    return r;
-  }
+  // 打包：纯 C++ writer，零外部工具
   const QString cpk = work + QStringLiteral("/param_files.cpk");
   QString packErr;
-  if (!packCpk(yac, stage, cpk, &packErr)) {
+  if (!packCpk(stage, cpk, &packErr)) {
     r.errors.append("CPK pack failed: " + packErr);
     return r;
   }
