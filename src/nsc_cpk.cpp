@@ -1143,11 +1143,44 @@ Result compile(const QString& basePath, const QString& profile,
   }
   r.cpkPath = cpk;
 
-  // 散铺资源到 data_win32（只有资源，绝不放参数表——VFS 会异常）
-  const QString data32 = gameRoot + QStringLiteral("/data_win32");
-  QDir().mkpath(data32);
+  // 资源：按官方 NSC 流程打包进 data_win32_modmanager.cpk（prio 0x21），
+  // 绝不散铺到游戏根 data_win32 —— 用户明确要求那里保持干净（VFS 会异常）。
+  // 源：模组的 Resources/Files/data/* -> CPK 内 data/*
+  const QString assetStage = work + QStringLiteral("/data_win32_modmanager");
+  if (QFileInfo(assetStage).isDir()) QDir(assetStage).removeRecursively();
+  QDir().mkpath(assetStage);
+  int assetFiles = 0;
   for (const AddMod& m : addMods) {
-    r.assetsScattered += scatterAssets(m.dir, data32, paramNames, &r.errors);
+    const QString filesRoot = m.dir + QStringLiteral("/Resources/Files");
+    if (!QFileInfo(filesRoot).isDir()) continue;
+    QDirIterator ai(filesRoot, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+    while (ai.hasNext()) {
+      const QString src = ai.next();
+      const QString rel = QDir(filesRoot).relativeFilePath(src);
+      const QString dst = assetStage + QStringLiteral("/") + rel;
+      QDir().mkpath(QFileInfo(dst).absolutePath());
+      if (QFile::exists(dst)) QFile::remove(dst);
+      if (QFile::copy(src, dst)) ++assetFiles;
+      else r.errors.append("asset copy failed: " + m.name + " " + rel);
+    }
+  }
+  r.assetsScattered = assetFiles;
+  if (assetFiles > 0) {
+    const QString assetCpk = work + QStringLiteral("/data_win32_modmanager.cpk");
+    QString packErr2;
+    if (packCpk(yac, assetStage, assetCpk, &packErr2)) {
+      const QString apiDir = gameRoot + QStringLiteral("/moddingapi/mods/base_game");
+      QDir().mkpath(apiDir);
+      QFile::remove(apiDir + QStringLiteral("/data_win32_modmanager.cpk"));
+      QFile::copy(assetCpk, apiDir + QStringLiteral("/data_win32_modmanager.cpk"));
+      QFile inf(apiDir + QStringLiteral("/data_win32_modmanager.cpk.info"));
+      if (inf.open(QIODevice::WriteOnly)) {
+        const uchar d[8] = {0x21, 0, 0, 0, 1, 0, 0, 0};
+        inf.write(reinterpret_cast<const char*>(d), 8);
+      }
+    } else {
+      r.errors.append("asset CPK pack failed: " + packErr2);
+    }
   }
 
   // 安装 API 表（官方 InstallModdingAPI）
