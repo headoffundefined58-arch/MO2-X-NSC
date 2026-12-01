@@ -960,32 +960,33 @@ Result compile(const QString& basePath, const QString& profile,
   }
   r.tablesStaged = staged;
 
-  // 打包：纯 C++ writer，零外部工具
-  const QString cpk = work + QStringLiteral("/param_files.cpk");
-  QString packErr;
-  if (!packCpk(stage, cpk, &packErr)) {
-    r.errors.append("CPK pack failed: " + packErr);
-    return r;
-  }
-  r.cpkPath = cpk;
-
-  // 散铺资源
+  // 直接散铺合并后的表到 data_win32（VFS 覆盖层，优先级高于本体 CPK）。
+  // 不打包 CPK：YACpkTool 在 MO2 内必崩（.NET 控制台），自研 writer 不被 CRI 库接受。
+  // 用官方 353 条表作基表，散铺不会丢原版角色。
   const QString data32 = gameRoot + QStringLiteral("/data_win32");
   QDir().mkpath(data32);
+  QDirIterator sit(stage + QStringLiteral("/data"), QDir::Files,
+                   QDirIterator::Subdirectories);
+  while (sit.hasNext()) {
+    const QString src = sit.next();
+    const QString rel = QDir(stage + QStringLiteral("/data")).relativeFilePath(src);
+    const QString dst = data32 + QStringLiteral("/") + rel;
+    QDir().mkpath(QFileInfo(dst).absolutePath());
+    if (QFileInfo::exists(dst)) QFile::remove(dst);
+    QFile::copy(src, dst);
+  }
+
+  // 散铺资源
   for (const AddMod& m : addMods) {
     r.assetsScattered += scatterAssets(m.dir, data32, paramNames, &r.errors);
   }
 
-  // 部署 CPK + info 到 moddingapi
+  // 清掉任何残留 CPK，避免覆盖散铺表
   const QString api = gameRoot + QStringLiteral("/moddingapi/mods/base_game");
-  QDir().mkpath(api);
-  if (QFileInfo::exists(api + QStringLiteral("/param_files.cpk")))
-    QFile::remove(api + QStringLiteral("/param_files.cpk"));
-  QFile::copy(cpk, api + QStringLiteral("/param_files.cpk"));
-  QFile info(api + QStringLiteral("/param_files.cpk.info"));
-  if (info.open(QIODevice::WriteOnly)) {
-    const uchar d[8] = {0x22, 0, 0, 0, 1, 0, 0, 0};
-    info.write(reinterpret_cast<const char*>(d), 8);
+  for (const QString f : {QStringLiteral("param_files.cpk"),
+                          QStringLiteral("param_files.cpk.info")}) {
+    const QString p = api + QStringLiteral("/") + f;
+    if (QFileInfo::exists(p)) QFile::remove(p);
   }
   r.ok = true;
   return r;
