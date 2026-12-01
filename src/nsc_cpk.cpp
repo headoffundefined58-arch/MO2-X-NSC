@@ -7,9 +7,11 @@
 #include <QFileInfo>
 #include <QProcess>
 #include <QResource>
+#include <QSettings>
 #include <QSet>
 #include <QSharedPointer>
 #include <QStringList>
+#include <QThread>
 
 #include <algorithm>
 #include <cstring>
@@ -18,6 +20,7 @@
 
 #ifdef Q_OS_WIN
 #include <windows.h>
+#include <shellapi.h>
 #endif
 
 namespace nsc {
@@ -542,40 +545,49 @@ QString fragRootOf(const QString& modDir)
 bool packCpk(const QString& yac, const QString& stage, const QString& cpk,
              QString* err)
 {
-  // NSC 管理器的调用方式（已逐行对照官方 tv.cs RepackHelper）：
-  //   Arguments = "\"{inputFolder}\""     —— 拖拽模式，只传文件夹
-  //   UseShellExecute = true, CreateNoWindow = true
-  // 输出是 <stage>.cpk，再移动目标。绝不用 -P/-i/-o CLI 模式（会崩）。
+  // 逐行对照官方 tv.cs RepackHelper.RunRepackProcess：
+  //   UseShellExecute = true, CreateNoWindow = true, WindowStyle = Hidden
+  //   Arguments = "\"{inputFolder}\""   （拖拽模式）
+  // Qt QProcess 无法完全模拟 UseShellExecute，必须用 Win32 ShellExecuteW。
   if (QFileInfo::exists(cpk)) QFile::remove(cpk);
   const QString generated = stage + QStringLiteral(".cpk");
   if (QFileInfo::exists(generated)) QFile::remove(generated);
-  QProcess p;
-  p.setWorkingDirectory(QFileInfo(yac).absolutePath());
+
 #ifdef Q_OS_WIN
-  // 关键：CREATE_NEW_CONSOLE 给 .NET 真控制台；绝不重定向 stdout/stderr
-  p.setCreateProcessArgumentsModifier(
-      [](QProcess::CreateProcessArguments* a) { a->flags |= CREATE_NEW_CONSOLE; });
-#endif
+  const QString args = QStringLiteral("\"") + stage + QStringLiteral("\"");
+  const HINSTANCE ret = ::ShellExecuteW(
+      nullptr, L"open", reinterpret_cast<const wchar_t*>(yac.utf16()),
+      reinterpret_cast<const wchar_t*>(args.utf16()), nullptr, SW_HIDE);
+  if (reinterpret_cast<quintptr>(ret) <= 32) {
+    *err = "ShellExecute failed: " + QString::number(reinterpret_cast<quintptr>(ret));
+    return false;
+  }
+  // 等待 <stage>.cpk 出现且稳定
+  for (int i = 0; i < 360; ++i) {
+    if (QFileInfo::exists(generated) && QFileInfo(generated).size() > 0) {
+      QThread::msleep(200);
+      break;
+    }
+    QThread::msleep(500);
+  }
+#else
+  QProcess p;
   p.start(yac, QStringList{stage});
-  if (!p.waitForStarted(30000)) {
-    *err = "YACpkTool start failed";
-    return false;
-  }
-  if (!p.waitForFinished(180000)) {
-    p.kill();
-    *err = "YACpkTool timeout";
-    return false;
-  }
+  p.waitForFinished(180000);
+#endif
   if (!QFileInfo::exists(generated) || QFileInfo(generated).size() == 0) {
     *err = "YACpkTool produced no CPK";
     return false;
   }
-  if (generated != cpk && !QFile::rename(generated, cpk)) {
-    if (!QFile::copy(generated, cpk)) {
-      *err = "move generated CPK failed";
-      return false;
+  if (generated != cpk) {
+    if (QFileInfo::exists(cpk)) QFile::remove(cpk);
+    if (!QFile::rename(generated, cpk)) {
+      if (!QFile::copy(generated, cpk)) {
+        *err = "move generated CPK failed";
+        return false;
+      }
+      QFile::remove(generated);
     }
-    QFile::remove(generated);
   }
   return QFileInfo(cpk).size() > 0;
 }
@@ -652,6 +664,30 @@ static QString releaseBaseTables(const QString& work)
   return n >= 20 ? dir : QString();
 }
 
+/// 安装 moddingapi/param/NSC 的 11 个 API 表（官方 InstallModdingAPI 步骤）。
+/// 优先从内嵌资源释放；没有则从 toolchain 目录复制。
+static void installApiParams(const QString& gameRoot, const QString& basePath)
+{
+  const QString dst = gameRoot + QStringLiteral("/moddingapi/param/NSC");
+  QDir().mkpath(dst);
+  QDirIterator it(QStringLiteral(":/nsc/api/NSC"), QDir::Files);
+  while (it.hasNext()) {
+    const QString qrc = it.next();
+    releaseResource(qrc, dst, QFileInfo(qrc).fileName());
+  }
+  // fallback: 从 toolchain 复制
+  if (QDir(dst).entryList(QDir::Files).isEmpty()) {
+    const QString src = basePath + QStringLiteral("/mod-tools/toolchain") +
+                        QStringLiteral("/nsc_2.0.1.1_ex/net10.0-windows10.0.26100.0") +
+                        QStringLiteral("/ModdingAPIFiles/moddingapi/param/NSC");
+    QDirIterator it2(src, QDir::Files);
+    while (it2.hasNext()) {
+      const QString f = it2.next();
+      QFile::copy(f, dst + QStringLiteral("/") + QFileInfo(f).fileName());
+    }
+  }
+}
+
 /// 释放内嵌的 CPK 打包工具（YACpkTool.exe + CpkMaker.dll）。返回 exe 路径。
 static QString releasePacker(const QString& work)
 {
@@ -697,6 +733,75 @@ QString findYacCpkTool(const QString& basePath)
     if (it.hasNext()) return it.next();
   }
   return QString();
+}
+
+/// 官方 NSC 管理器的 Costume Mod 关键步骤：把新服装模型名写进
+/// duelPlayerParam 对应角色记录的第一个空服装槽。
+/// 布局（来自官方 DuelPlayerParamEditorViewModel.OpenFile）：
+///   SOF = 68 + be32(16); count = be32(36)-1
+///   rec x: ptr = SOF + 808*x
+///   base[c] 在 ptr+8+8*c（内联 8 字节字符串，20 个槽）
+///   awake[c] 在 ptr+168+8*c
+static void patchCostumeSlot(const QString& tablePath, const QString& characode,
+                             const QString& baseModel, const QString& awakeModel,
+                             QStringList* errors)
+{
+  QFile f(tablePath);
+  if (!f.open(QIODevice::ReadWrite)) return;
+  QByteArray d = f.readAll();
+  if (d.size() < 0x100) return;
+  auto be32 = [&](int o) -> quint32 {
+    if (o + 4 > d.size()) return 0;
+    return (static_cast<quint32>(static_cast<uchar>(d[o])) << 24) |
+           (static_cast<quint32>(static_cast<uchar>(d[o+1])) << 16) |
+           (static_cast<quint32>(static_cast<uchar>(d[o+2])) << 8) |
+           static_cast<quint32>(static_cast<uchar>(d[o+3]));
+  };
+  const int sof = 68 + static_cast<int>(be32(0x10));
+  const int count = static_cast<int>(be32(0x24)) - 1;
+  auto strAt = [&](int o) -> QString {
+    if (o < 0 || o >= d.size()) return QString();
+    int e = o;
+    while (e < d.size() && d[e] != 0) ++e;
+    return QString::fromLatin1(d.mid(o, e - o));
+  };
+  for (int x = 0; x < count; ++x) {
+    const int ptr = sof + 808 * x;
+    if (ptr + 344 > d.size()) break;
+    if (strAt(ptr) != characode) continue;
+    // base 槽
+    if (!baseModel.isEmpty()) {
+      for (int c = 0; c < 20; ++c) {
+        const int off = ptr + 8 + 8 * c;
+        if (strAt(off).isEmpty()) {
+          QByteArray v(8, '\0');
+          const QByteArray nm = baseModel.toLatin1().left(7);
+          std::memcpy(v.data(), nm.constData(), nm.size());
+          std::memcpy(d.data() + off, v.constData(), 8);
+          break;
+        }
+      }
+    }
+    // awake 槽
+    if (!awakeModel.isEmpty()) {
+      for (int c = 0; c < 20; ++c) {
+        const int off = ptr + 168 + 8 * c;
+        if (strAt(off).isEmpty()) {
+          QByteArray v(8, '\0');
+          const QByteArray nm = awakeModel.toLatin1().left(7);
+          std::memcpy(v.data(), nm.constData(), nm.size());
+          std::memcpy(d.data() + off, v.constData(), 8);
+          break;
+        }
+      }
+    }
+    f.seek(0);
+    f.write(d);
+    f.close();
+    return;
+  }
+  if (errors) errors->append("costume slot: characode " + characode + " not found");
+  f.close();
 }
 
 Result compile(const QString& basePath, const QString& profile,
@@ -971,6 +1076,24 @@ Result compile(const QString& basePath, const QString& profile,
       r.fragmentsMerged++;
       r.recordsAdded += added;
     }
+
+    // Costume Mod（Models/ 型）：官方 NSC 管理器会改 duelPlayerParam 的服装槽，
+    // 把 model_config.ini 的 BaseModel/AwakeModel 写进角色第一个空槽。
+    if (m.frag.contains(QStringLiteral("/Models/"))) {
+      QString cfg;
+      QDirIterator ci(m.dir, QStringList{QStringLiteral("model_config.ini")},
+                      QDir::Files, QDirIterator::Subdirectories);
+      if (ci.hasNext()) cfg = ci.next();
+      if (!cfg.isEmpty()) {
+        QSettings ini(cfg, QSettings::IniFormat);
+        const QString cc = ini.value(QStringLiteral("ModManager/Characode")).toString();
+        const QString bm = ini.value(QStringLiteral("ModManager/BaseModel")).toString();
+        const QString am = ini.value(QStringLiteral("ModManager/AwakeModel")).toString();
+        if (!cc.isEmpty() && !bm.isEmpty()) {
+          patchCostumeSlot(cur["duelPlayerParam.xfbin"], cc, bm, am, &r.errors);
+        }
+      }
+    }
   }
 
   // 组装 stage：只放 9 张官方覆盖表（与 NSC 官方 CPK 结构一致）。
@@ -1014,6 +1137,9 @@ Result compile(const QString& basePath, const QString& profile,
   for (const AddMod& m : addMods) {
     r.assetsScattered += scatterAssets(m.dir, data32, paramNames, &r.errors);
   }
+
+  // 安装 API 表（官方 InstallModdingAPI）
+  installApiParams(gameRoot, basePath);
 
   // 部署 CPK + info 到 moddingapi（用户的约束：CPK 只能在这里或资产包里）
   const QString api = gameRoot + QStringLiteral("/moddingapi/mods/base_game");
