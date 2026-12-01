@@ -1,5 +1,4 @@
 #include "nsc_cpk.h"
-#include "nsc_cpkwrite.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -534,27 +533,34 @@ QString fragRootOf(const QString& modDir)
   return QString();
 }
 
-/// 打包 CPK：纯 C++ 实现（无外部工具、无 .NET 控制台依赖）。
-/// 递归收集 stage/data 下所有文件，构造 CPK。
-bool packCpk(const QString& stage, const QString& cpk, QString* err)
+/// 打包 CPK：调用 YACpkTool.exe。
+/// 关键：YACpkTool 是 .NET 控制台程序，读 Console.CursorTop —— 必须满足两点：
+///   1) CREATE_NEW_CONSOLE 给它真控制台；
+///   2) 绝不重定向 stdout/stderr（QProcess 默认 Pipe，重定向后 .NET 拿不到
+///      Console buffer，抛「句柄无效」）。实测：subprocess 不 capture_output +
+///      CREATE_NEW_CONSOLE 成功；一旦 capture_output 就崩。
+bool packCpk(const QString& yac, const QString& stage, const QString& cpk,
+             QString* err)
 {
   if (QFileInfo::exists(cpk)) QFile::remove(cpk);
-  const QString dataDir = stage + QStringLiteral("/data");
-  QVector<CpkWrite::Entry> entries;
-  QDirIterator it(dataDir, QDir::Files, QDirIterator::Subdirectories);
-  while (it.hasNext()) {
-    const QString src = it.next();
-    const QString rel = QDir(dataDir).relativeFilePath(src);
-    CpkWrite::Entry e;
-    e.arcPath = QStringLiteral("data/") + rel;
-    e.srcPath = src;
-    entries.append(e);
-  }
-  if (entries.isEmpty()) {
-    *err = "no files to pack";
+  QProcess p;
+  p.setWorkingDirectory(QFileInfo(yac).absolutePath());
+#ifdef Q_OS_WIN
+  p.setCreateProcessArgumentsModifier(
+      [](QProcess::CreateProcessArguments* a) { a->flags |= CREATE_NEW_CONSOLE; });
+#endif
+  p.start(yac, QStringList{QStringLiteral("-P"), QStringLiteral("-i"), stage,
+                           QStringLiteral("-o"), cpk});
+  if (!p.waitForStarted(30000)) {
+    *err = "YACpkTool start failed";
     return false;
   }
-  return CpkWrite::writeCpk(entries, cpk, err);
+  if (!p.waitForFinished(180000)) {
+    p.kill();
+    *err = "YACpkTool timeout";
+    return false;
+  }
+  return QFileInfo::exists(cpk) && QFileInfo(cpk).size() > 0;
 }
 
 /// 散铺资源（跳过参数表——它们由 CPK 统一提供）
@@ -628,6 +634,18 @@ static QString releaseBaseTables(const QString& work)
     if (!releaseResource(QStringLiteral(":/nsc/base/") + name, dir, name).isEmpty()) ++n;
   }
   return n == names.size() ? dir : QString();
+}
+
+/// 释放内嵌的 CPK 打包工具（YACpkTool.exe + CpkMaker.dll）。返回 exe 路径。
+static QString releasePacker(const QString& work)
+{
+  const QString dir = work + QStringLiteral("/packer");
+  const QString exe = releaseResource(QStringLiteral(":/nsc/tools/YACpkTool.exe"),
+                                      dir, QStringLiteral("YACpkTool.exe"));
+  if (exe.isEmpty()) return QString();
+  releaseResource(QStringLiteral(":/nsc/tools/CpkMaker.dll"),
+                  dir, QStringLiteral("CpkMaker.dll"));
+  return exe;
 }
 
 QString findToolchain(const QString& basePath)
@@ -960,33 +978,38 @@ Result compile(const QString& basePath, const QString& profile,
   }
   r.tablesStaged = staged;
 
-  // 直接散铺合并后的表到 data_win32（VFS 覆盖层，优先级高于本体 CPK）。
-  // 不打包 CPK：YACpkTool 在 MO2 内必崩（.NET 控制台），自研 writer 不被 CRI 库接受。
-  // 用官方 353 条表作基表，散铺不会丢原版角色。
+  // 打包 CPK（内嵌工具，CREATE_NEW_CONSOLE + 不重定向输出）
+  QString yac = releasePacker(work);
+  if (yac.isEmpty()) yac = findYacCpkTool(basePath);
+  if (yac.isEmpty()) {
+    r.errors.append("CPK packer not available");
+    return r;
+  }
+  const QString cpk = work + QStringLiteral("/param_files.cpk");
+  QString packErr;
+  if (!packCpk(yac, stage, cpk, &packErr)) {
+    r.errors.append("CPK pack failed: " + packErr);
+    return r;
+  }
+  r.cpkPath = cpk;
+
+  // 散铺资源到 data_win32（只有资源，绝不放参数表——VFS 会异常）
   const QString data32 = gameRoot + QStringLiteral("/data_win32");
   QDir().mkpath(data32);
-  QDirIterator sit(stage + QStringLiteral("/data"), QDir::Files,
-                   QDirIterator::Subdirectories);
-  while (sit.hasNext()) {
-    const QString src = sit.next();
-    const QString rel = QDir(stage + QStringLiteral("/data")).relativeFilePath(src);
-    const QString dst = data32 + QStringLiteral("/") + rel;
-    QDir().mkpath(QFileInfo(dst).absolutePath());
-    if (QFileInfo::exists(dst)) QFile::remove(dst);
-    QFile::copy(src, dst);
-  }
-
-  // 散铺资源
   for (const AddMod& m : addMods) {
     r.assetsScattered += scatterAssets(m.dir, data32, paramNames, &r.errors);
   }
 
-  // 清掉任何残留 CPK，避免覆盖散铺表
+  // 部署 CPK + info 到 moddingapi（用户的约束：CPK 只能在这里或资产包里）
   const QString api = gameRoot + QStringLiteral("/moddingapi/mods/base_game");
-  for (const QString f : {QStringLiteral("param_files.cpk"),
-                          QStringLiteral("param_files.cpk.info")}) {
-    const QString p = api + QStringLiteral("/") + f;
-    if (QFileInfo::exists(p)) QFile::remove(p);
+  QDir().mkpath(api);
+  if (QFileInfo::exists(api + QStringLiteral("/param_files.cpk")))
+    QFile::remove(api + QStringLiteral("/param_files.cpk"));
+  QFile::copy(cpk, api + QStringLiteral("/param_files.cpk"));
+  QFile info(api + QStringLiteral("/param_files.cpk.info"));
+  if (info.open(QIODevice::WriteOnly)) {
+    const uchar d[8] = {0x22, 0, 0, 0, 1, 0, 0, 0};
+    info.write(reinterpret_cast<const char*>(d), 8);
   }
   r.ok = true;
   return r;

@@ -49,8 +49,6 @@ add_library(nsc_plugin MODULE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_meta.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_cpk.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_cpk.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_cpkwrite.h"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_cpkwrite.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_resources.qrc")
 target_include_directories(nsc_plugin PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/uibase/src"
