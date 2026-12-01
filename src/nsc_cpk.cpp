@@ -349,7 +349,9 @@ int mergeTable(const QString& path, const QString& fragPath, const QString& outP
   putLE32(out, bsof + 4, static_cast<quint32>(bn + fn));
 
   // 更新头部长度字段
-  const int poolLen = poolBytes.size() + added.size();
+  // 与 param2.py 一致：size 字段里的 pool_len 是「原池长度」，不含新增串。
+  // 早期错加 added.size() 导致两个大尺寸字段没被 bump → 游戏按旧长度读新表 → 卡加载。
+  const int poolLen = poolBytes.size();
   const QSet<quint32> targets = sizeTargets(base, bn, rec, spec.hasPool ? poolLen : 0);
   const int d = delta + added.size();
   for (int o = 0x10; o <= bsof + 8; o += 4) {
@@ -1090,7 +1092,7 @@ Result compile(const QString& basePath, const QString& profile,
         const QString bm = ini.value(QStringLiteral("ModManager/BaseModel")).toString();
         const QString am = ini.value(QStringLiteral("ModManager/AwakeModel")).toString();
         if (!cc.isEmpty() && !bm.isEmpty()) {
-          patchCostumeSlot(cur["duelPlayerParam.xfbin"], cc, bm, am, &r.errors);
+          patchCostumeSlot(tc + QStringLiteral("/duelPlayerParam.xfbin"), cc, bm, am, &r.errors);
         }
       }
     }
