@@ -109,7 +109,7 @@ QString NscInstaller::description() const
 
 MOBase::VersionInfo NscInstaller::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("3.6.3"));
+  return MOBase::VersionInfo(QStringLiteral("3.6.4"));
 }
 
 QList<MOBase::PluginSetting> NscInstaller::settings() const

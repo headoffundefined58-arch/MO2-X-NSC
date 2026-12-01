@@ -529,9 +529,13 @@ QString fragRootOf(const QString& modDir)
     if (!QFileInfo(root).isDir()) continue;
     const QStringList subs = QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
     for (const QString& s : subs) {
-      const QString d = root + QStringLiteral("/") + s + QStringLiteral("/data.nsc_shadowed");
-      if (QFileInfo(d + QStringLiteral("/spc/playerSettingParam.bin.xfbin")).isFile()) {
-        return d;
+      // 同时识别原始 nsc 展开的 data/ 与被停用的 data.nsc_shadowed/。
+      // 早期只认后者，导致恢复成原始结构的模组（data/）完全不被编译。
+      for (const QString& dn : {QStringLiteral("data"), QStringLiteral("data.nsc_shadowed")}) {
+        const QString d = root + QStringLiteral("/") + s + QStringLiteral("/") + dn;
+        if (QFileInfo(d + QStringLiteral("/spc/playerSettingParam.bin.xfbin")).isFile()) {
+          return d;
+        }
       }
     }
   }
