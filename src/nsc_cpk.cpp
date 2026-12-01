@@ -1150,14 +1150,28 @@ Result compile(const QString& basePath, const QString& profile,
   if (QFileInfo(assetStage).isDir()) QDir(assetStage).removeRecursively();
   QDir().mkpath(assetStage);
   int assetFiles = 0;
+  // 注意：preparePayload 已把 Resources/Files/data 展平到模组根，
+  // 所以这里必须从模组根的 assetRoots 收集（与 scatterAssets 同样的路径），
+  // 而不是从 Resources/Files —— 后者已被抽空（assets=0 的根因）。
+  static const QSet<QString> aRoots = {"spc", "spcload", "skill", "sound", "ui",
+                                       "rpg", "effect", "pt", "bossNrt"};
   for (const AddMod& m : addMods) {
-    const QString filesRoot = m.dir + QStringLiteral("/Resources/Files");
-    if (!QFileInfo(filesRoot).isDir()) continue;
-    QDirIterator ai(filesRoot, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+    QDirIterator ai(m.dir, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
     while (ai.hasNext()) {
       const QString src = ai.next();
-      const QString rel = QDir(filesRoot).relativeFilePath(src);
-      const QString dst = assetStage + QStringLiteral("/") + rel;
+      const QString rel = QDir(m.dir).relativeFilePath(src);
+      const QStringList parts = rel.split(QLatin1Char('/'));
+      if (parts.isEmpty() || !aRoots.contains(parts.first())) continue;
+      if (paramNames.contains(QFileInfo(src).fileName())) continue;
+      bool skip = false;
+      for (const QString& part : parts) {
+        if (part == QStringLiteral("Resources") || part == QStringLiteral("data.nsc_shadowed") ||
+            part == QStringLiteral("moddingapi") || part == QStringLiteral("data")) {
+          skip = true; break;
+        }
+      }
+      if (skip) continue;
+      const QString dst = assetStage + QStringLiteral("/data/") + rel;
       QDir().mkpath(QFileInfo(dst).absolutePath());
       if (QFile::exists(dst)) QFile::remove(dst);
       if (QFile::copy(src, dst)) ++assetFiles;
