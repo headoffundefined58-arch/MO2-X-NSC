@@ -924,9 +924,15 @@ Result compile(const QString& basePath, const QString& profile,
               pspIds.push_back(pid);
               putI32(b, e + 0x00, pid);
               putI32(b, e + 0x04, cid);
-              putI32(b, e + 0x30, -1);
-              const qint32 main = static_cast<qint32>(le32(b, e + 0x34));
-              if (main != -1) putI32(b, e + 0x34, first);
+              // 原版加服装：碎片的 CostumeID(+0x08) 和 MainPSP_ID(+0x34)
+              // 是作者写好的正确值（2tnd: 1 / 54），必须保留。
+              // 早期错误地把 +0x34 改成新 PSP_ID → 游戏找不到主 PSP → 服装不显示。
+              // 只有 ADD 新忍者才需要重设这些字段（其碎片值通常是 -1）。
+              if (m.code.isAdd) {
+                putI32(b, e + 0x30, -1);
+                const qint32 main = static_cast<qint32>(le32(b, e + 0x34));
+                if (main == -1) putI32(b, e + 0x34, first);
+              }
             }
             QFile o(dst);
             if (o.open(QIODevice::WriteOnly)) o.write(b);
