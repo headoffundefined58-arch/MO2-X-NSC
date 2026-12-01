@@ -542,15 +542,21 @@ QString fragRootOf(const QString& modDir)
 bool packCpk(const QString& yac, const QString& stage, const QString& cpk,
              QString* err)
 {
+  // NSC 管理器的调用方式（已逐行对照官方 tv.cs RepackHelper）：
+  //   Arguments = "\"{inputFolder}\""     —— 拖拽模式，只传文件夹
+  //   UseShellExecute = true, CreateNoWindow = true
+  // 输出是 <stage>.cpk，再移动目标。绝不用 -P/-i/-o CLI 模式（会崩）。
   if (QFileInfo::exists(cpk)) QFile::remove(cpk);
+  const QString generated = stage + QStringLiteral(".cpk");
+  if (QFileInfo::exists(generated)) QFile::remove(generated);
   QProcess p;
   p.setWorkingDirectory(QFileInfo(yac).absolutePath());
 #ifdef Q_OS_WIN
+  // 关键：CREATE_NEW_CONSOLE 给 .NET 真控制台；绝不重定向 stdout/stderr
   p.setCreateProcessArgumentsModifier(
       [](QProcess::CreateProcessArguments* a) { a->flags |= CREATE_NEW_CONSOLE; });
 #endif
-  p.start(yac, QStringList{QStringLiteral("-P"), QStringLiteral("-i"), stage,
-                           QStringLiteral("-o"), cpk});
+  p.start(yac, QStringList{stage});
   if (!p.waitForStarted(30000)) {
     *err = "YACpkTool start failed";
     return false;
@@ -560,7 +566,18 @@ bool packCpk(const QString& yac, const QString& stage, const QString& cpk,
     *err = "YACpkTool timeout";
     return false;
   }
-  return QFileInfo::exists(cpk) && QFileInfo(cpk).size() > 0;
+  if (!QFileInfo::exists(generated) || QFileInfo(generated).size() == 0) {
+    *err = "YACpkTool produced no CPK";
+    return false;
+  }
+  if (generated != cpk && !QFile::rename(generated, cpk)) {
+    if (!QFile::copy(generated, cpk)) {
+      *err = "move generated CPK failed";
+      return false;
+    }
+    QFile::remove(generated);
+  }
+  return QFileInfo(cpk).size() > 0;
 }
 
 /// 散铺资源（跳过参数表——它们由 CPK 统一提供）
@@ -623,17 +640,16 @@ static QString releaseBaseTables(const QString& work)
 {
   const QString dir = work + QStringLiteral("/official_base");
   QDir().mkpath(dir);
-  const QStringList names = {
-      "characode.bin.xfbin", "characterSelectParam.xfbin", "costumeParam.bin.xfbin",
-      "playerSettingParam.bin.xfbin", "player_icon.xfbin",
-      "skillCustomizeParam.xfbin", "skillIndexSettingParam.xfbin",
-      "spSkillCustomizeParam.xfbin", "supportActionParam.xfbin",
-      "supportSkillRecoverySpeedParam.xfbin"};
+  // 26 张官方基表（NSC 管理器 ParamFiles/NSC 的完整集合）
+  QDirIterator it(QStringLiteral(":/nsc/official"), QStringList{QStringLiteral("*.xfbin")},
+                  QDir::Files, QDirIterator::Subdirectories);
   int n = 0;
-  for (const QString& name : names) {
-    if (!releaseResource(QStringLiteral(":/nsc/base/") + name, dir, name).isEmpty()) ++n;
+  while (it.hasNext()) {
+    const QString qrc = it.next();
+    const QString name = QFileInfo(qrc).fileName();
+    if (!releaseResource(qrc, dir, name).isEmpty()) ++n;
   }
-  return n == names.size() ? dir : QString();
+  return n >= 20 ? dir : QString();
 }
 
 /// 释放内嵌的 CPK 打包工具（YACpkTool.exe + CpkMaker.dll）。返回 exe 路径。
@@ -966,8 +982,7 @@ Result compile(const QString& basePath, const QString& profile,
   for (const TableRef& tr : allTables()) {
     const QString name = QString::fromUtf8(tr.name);
     paramNames.insert(name);
-    // 只覆盖官方那 9 张；characode 仅用于 CID 判断，绝不打包（游戏本体已完整）
-    if (name == QStringLiteral("characode.bin.xfbin")) continue;
+    // 全部 26 张官方表都打包（与 NSC 管理器一致）
     if (!QFileInfo::exists(tc + QStringLiteral("/") + name)) continue;
     const QString src = cur.count(name) ? cur[name] : (tc + QStringLiteral("/") + name);
     if (!QFileInfo::exists(src)) continue;
