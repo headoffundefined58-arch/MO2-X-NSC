@@ -460,7 +460,10 @@ CodeInfo fragCodeInfo(const QString& fragRoot, const QString& baseCharacode,
   // characode 不追加、PSP CharacodeID 用占位值 -> 建模错、角色乱。
   QDir fr(fragRoot);
   QString parentName = fr.dirName();
-  if (parentName.compare(QStringLiteral("data"), Qt::CaseInsensitive) == 0) {
+  // fragRootOf 可能返回 data/ 或 data.nsc_shadowed/（preparePayload 改名后），
+  // 两种都要 cdUp 取到 code 目录名（Characters/9nrq）。
+  if (parentName.compare(QStringLiteral("data"), Qt::CaseInsensitive) == 0 ||
+      parentName.startsWith(QStringLiteral("data.nsc_shadowed"))) {
     fr.cdUp();
     parentName = fr.dirName();
   }
