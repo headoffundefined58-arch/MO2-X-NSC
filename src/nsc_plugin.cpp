@@ -109,7 +109,7 @@ QString NscInstaller::description() const
 
 MOBase::VersionInfo NscInstaller::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("3.7.4"));
+  return MOBase::VersionInfo(QStringLiteral("3.7.5"));
 }
 
 QList<MOBase::PluginSetting> NscInstaller::settings() const
@@ -338,20 +338,23 @@ void NscInstaller::preparePayload(const QString& modDir, const QString& label)
   // Models/<code>/data 碎片）必须保留原始结构供编译器读取。
   // 无条件展平会破坏它：mod_config 被移走、碎片变 data.nsc_shadowed、
   // 资源散到模组根 —— 这正是"注册失败/角色丢失"的根源。
-  const bool isNscSource =
-      QFileInfo::exists(modDir + QStringLiteral("/mod_config.ini")) &&
-      (QDir(modDir + QStringLiteral("/Characters")).exists() ||
-       QDir(modDir + QStringLiteral("/Models")).exists());
-  if (isNscSource) {
-    logLine(QStringLiteral("  payload[%1]: skipped (NSC source, keep original layout)").arg(label));
+  // mod_config.ini 会被 MO2/安装流程删除，不可靠。改用内容判据：
+  // 存在 Characters/<code>/data/ 或 Models/<code>/data/ 且含 PSP 碎片 = NSC 源文件。
+  // 散铺模组只有 data.nsc_shadowed/，没有原始 data/，不会被误判。
+  bool nscFrag = false;
+  for (const QString& top : {QStringLiteral("Characters"), QStringLiteral("Models")}) {
+    QDir root(modDir + QStringLiteral("/") + top);
+    if (!root.exists()) continue;
+    for (const QString& d : root.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+      const QString psp = root.filePath(d) + QStringLiteral("/data/spc/playerSettingParam.bin.xfbin");
+      if (QFileInfo::exists(psp)) { nscFrag = true; break; }
+    }
+    if (nscFrag) break;
+  }
+  if (nscFrag) {
+    logLine(QStringLiteral("  payload[%1]: skipped (NSC source with data/ fragments)").arg(label));
     return;
   }
-  logLine(QStringLiteral("  payload[%1]: NOT nsc source (cfg=%2 chars=%3 models=%4) dir=%5")
-              .arg(label)
-              .arg(QFileInfo::exists(modDir + QStringLiteral("/mod_config.ini")))
-              .arg(QDir(modDir + QStringLiteral("/Characters")).exists())
-              .arg(QDir(modDir + QStringLiteral("/Models")).exists())
-              .arg(modDir));
 
   const QString backup = layoutBackupRoot();
   QStringList actions = nsc::Payload::normalizeAssets(modDir, backup);

@@ -896,10 +896,20 @@ Result compile(const QString& basePath, const QString& profile,
   for (const QString& name : mods) {
     const QString md = basePath + QStringLiteral("/mods/") + name;
     if (!QFileInfo(md).isDir()) continue;
-    // 官方 tv.cs 判据：只有带 mod_config.ini 的才是 NSC 模组。
-    // 散铺型模组（伊鲁卡/猿飞日斩等）也带 Characters/<code>/data，
-    // 但它们是给 moddingapi 散铺用的，绝不能混进 CPK 编译 —— 会导致表污染。
-    if (!QFileInfo::exists(md + QStringLiteral("/mod_config.ini"))) continue;
+    // 判据：只有带原始 data/ 碎片（非 .nsc_shadowed）的才是 NSC 源。
+    // 散铺型模组（伊鲁卡/猿飞日斩）只有 data.nsc_shadowed/，绝不能混进编译。
+    // 注意 mod_config.ini 会被 MO2 删除，不可靠，必须用此内容判据。
+    bool hasRawData = false;
+    for (const QString& top : {QStringLiteral("Characters"), QStringLiteral("Models")}) {
+      QDir root(md + QStringLiteral("/") + top);
+      for (const QString& d : root.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        if (QFileInfo::exists(root.filePath(d) + QStringLiteral("/data/spc/playerSettingParam.bin.xfbin"))) {
+          hasRawData = true; break;
+        }
+      }
+      if (hasRawData) break;
+    }
+    if (!hasRawData) continue;
     const QString frag = fragRootOf(md);
     if (frag.isEmpty()) continue;
     const CodeInfo ci = fragCodeInfo(frag, tc + QStringLiteral("/characode.bin.xfbin"),
