@@ -888,6 +888,10 @@ Result compile(const QString& basePath, const QString& profile,
   for (const QString& name : mods) {
     const QString md = basePath + QStringLiteral("/mods/") + name;
     if (!QFileInfo(md).isDir()) continue;
+    // 官方 tv.cs 判据：只有带 mod_config.ini 的才是 NSC 模组。
+    // 散铺型模组（伊鲁卡/猿飞日斩等）也带 Characters/<code>/data，
+    // 但它们是给 moddingapi 散铺用的，绝不能混进 CPK 编译 —— 会导致表污染。
+    if (!QFileInfo::exists(md + QStringLiteral("/mod_config.ini"))) continue;
     const QString frag = fragRootOf(md);
     if (frag.isEmpty()) continue;
     const CodeInfo ci = fragCodeInfo(frag, tc + QStringLiteral("/characode.bin.xfbin"),
