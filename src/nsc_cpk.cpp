@@ -66,6 +66,8 @@ const std::map<QString, TableSpec>& specs()
       {"playerDoubleEffectParam.xfbin", {0x078, {}, true, false}},
       {"player_icon.xfbin", {0x028, {}, true, false}},
       {"awakeAura.xfbin", {0x048, {}, true, false}},
+      // messageInfo: 16 语言文本表，rec=48（param2 实测），字符串池需自动探测。
+      {"messageInfo.bin.xfbin", {0x030, {}, true, false}},
   };
   return s;
 }
@@ -1198,6 +1200,35 @@ Result compile(const QString& basePath, const QString& profile,
         if (QFile::copy(src, dst)) ++mn;
       }
       r.errors.append(QStringLiteral("message tables staged: %1").arg(mn));
+
+      // 合并每个模组自带的 message 碎片（技能名/角色名文本）。
+      // 官方 tv.cs: messageInfo_mod 的每个语言条目追加到 vanilla 对应语言。
+      // 缺这步 -> 新忍者技能名/角色名空白（用户实测症状）。
+      // 用 mergeTable 的 fieldsKnown=false 自动探测路径（messageInfo 不在 specs 里）。
+      for (const AddMod& am : addMods) {
+        QDir mdir(am.dir + QStringLiteral("/Characters"));
+        if (!mdir.exists()) continue;
+        QDirIterator ci(am.dir, QStringList{QStringLiteral("messageInfo.bin.xfbin")},
+                        QDir::Files, QDirIterator::Subdirectories);
+        while (ci.hasNext()) {
+          const QString src = ci.next();
+          // 取语言名：路径中 .../message/WIN64/<lang>/messageInfo.bin.xfbin
+          // 碎片在模组里，不能用 msgRoot 求相对路径（会变成 ../..）。
+          const QString norm = QDir::fromNativeSeparators(src);
+          const int wi = norm.lastIndexOf(QStringLiteral("/WIN64/"));
+          if (wi < 0) continue;
+          const QString rel = norm.mid(wi + 1);  // WIN64/<lang>/messageInfo.bin.xfbin
+          const QString dst = stage + QStringLiteral("/data/message/") + rel;
+          if (!QFileInfo::exists(dst)) continue;
+          const QString tmp = work + QStringLiteral("/msg_merge_") +
+                              QString::number(seq++, 10) + QStringLiteral(".xfbin");
+          QFile::remove(tmp);
+          QString merr;
+          const int added = mergeTable(dst, src, tmp, &merr);
+          if (added > 0) QFile::copy(tmp, dst);
+          else if (added < 0) r.errors.append("message merge failed: " + rel + " " + merr);
+        }
+      }
     }
   }
 
