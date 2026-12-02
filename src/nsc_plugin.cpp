@@ -109,7 +109,7 @@ QString NscInstaller::description() const
 
 MOBase::VersionInfo NscInstaller::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("3.7.3"));
+  return MOBase::VersionInfo(QStringLiteral("3.7.4"));
 }
 
 QList<MOBase::PluginSetting> NscInstaller::settings() const
@@ -346,6 +346,12 @@ void NscInstaller::preparePayload(const QString& modDir, const QString& label)
     logLine(QStringLiteral("  payload[%1]: skipped (NSC source, keep original layout)").arg(label));
     return;
   }
+  logLine(QStringLiteral("  payload[%1]: NOT nsc source (cfg=%2 chars=%3 models=%4) dir=%5")
+              .arg(label)
+              .arg(QFileInfo::exists(modDir + QStringLiteral("/mod_config.ini")))
+              .arg(QDir(modDir + QStringLiteral("/Characters")).exists())
+              .arg(QDir(modDir + QStringLiteral("/Models")).exists())
+              .arg(modDir));
 
   const QString backup = layoutBackupRoot();
   QStringList actions = nsc::Payload::normalizeAssets(modDir, backup);
