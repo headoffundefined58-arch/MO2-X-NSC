@@ -346,8 +346,10 @@ void NscInstaller::preparePayload(const QString& modDir, const QString& label)
     QDir root(modDir + QStringLiteral("/") + top);
     if (!root.exists()) continue;
     for (const QString& d : root.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-      const QString psp = root.filePath(d) + QStringLiteral("/data/spc/playerSettingParam.bin.xfbin");
-      if (QFileInfo::exists(psp)) { nscFrag = true; break; }
+      if (QFileInfo::exists(root.filePath(d) + QStringLiteral("/data/spc/playerSettingParam.bin.xfbin")) ||
+          QFileInfo::exists(root.filePath(d) + QStringLiteral("/data.nsc_shadowed/spc/playerSettingParam.bin.xfbin"))) {
+        nscFrag = true; break;
+      }
     }
     if (nscFrag) break;
   }

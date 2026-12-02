@@ -903,7 +903,8 @@ Result compile(const QString& basePath, const QString& profile,
     for (const QString& top : {QStringLiteral("Characters"), QStringLiteral("Models")}) {
       QDir root(md + QStringLiteral("/") + top);
       for (const QString& d : root.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-        if (QFileInfo::exists(root.filePath(d) + QStringLiteral("/data/spc/playerSettingParam.bin.xfbin"))) {
+        if (QFileInfo::exists(root.filePath(d) + QStringLiteral("/data/spc/playerSettingParam.bin.xfbin")) ||
+            QFileInfo::exists(root.filePath(d) + QStringLiteral("/data.nsc_shadowed/spc/playerSettingParam.bin.xfbin"))) {
           hasRawData = true; break;
         }
       }
