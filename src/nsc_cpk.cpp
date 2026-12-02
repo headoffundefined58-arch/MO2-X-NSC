@@ -452,7 +452,46 @@ CodeInfo fragCodeInfo(const QString& fragRoot, const QString& baseCharacode,
       info.cid = static_cast<int>(le32(b, sof + 0x10 + 0x04));
     }
   }
-  // 2) 看碎片 characode 是否有基表没有的新码
+  // 2a) 官方 tv.cs: Characode = 目录名（Characters/<code>/ 或 Models/<code>/）。
+  // 新忍者 nsc 常不带 characode 碎片，只靠目录名声明新码（如 9nrq）。
+  // 早期版本只从碎片 characode 读，导致所有新忍者被误判为"原版加服装"，
+  // characode 不追加、PSP CharacodeID 用占位值 -> 建模错、角色乱。
+  QDir fr(fragRoot);
+  QString parentName = fr.dirName();
+  if (parentName.compare(QStringLiteral("data"), Qt::CaseInsensitive) == 0) {
+    fr.cdUp();
+    parentName = fr.dirName();
+  }
+  if (!parentName.isEmpty() && parentName != QStringLiteral(".") &&
+      parentName.length() <= 8 && parentName.length() >= 2) {
+    bool printable = true;
+    for (QChar ch : parentName) {
+      const ushort u = ch.unicode();
+      if (u < 32 || u >= 127) { printable = false; break; }
+    }
+    if (printable) {
+      const QByteArray raw = parentName.toUtf8();
+      // 判断是否在基表 characode 中；不在 => ADD 新忍者
+      QFile f(baseCharacode);
+      if (f.open(QIODevice::ReadOnly)) {
+        const QByteArray bc = f.readAll();
+        const int h = static_cast<int>(be32(bc, 0x10));
+        const int sof = 0x34 + h;
+        const int n = static_cast<int>(le32(bc, sof + 4));
+        bool found = false;
+        for (int i = 0; i < n; ++i) {
+          if (bc.mid(sof + 8 + i * 8, 4).trimmed() == raw.left(4)) { found = true; break; }
+        }
+        if (!found) {
+          info.code = parentName;
+          info.isAdd = true;
+          info.cid = baseCharCount + 1;
+          return info;
+        }
+      }
+    }
+  }
+  // 2b) 看碎片 characode 是否有基表没有的新码
   const QString p = fragRoot + QStringLiteral("/spc/characode.bin.xfbin");
   if (QFileInfo::exists(p) && QFileInfo::exists(baseCharacode)) {
     QByteArray b, q;
@@ -1102,7 +1141,20 @@ Result compile(const QString& basePath, const QString& profile,
         const QString bm = ini.value(QStringLiteral("ModManager/BaseModel")).toString();
         const QString am = ini.value(QStringLiteral("ModManager/AwakeModel")).toString();
         if (!cc.isEmpty() && !bm.isEmpty()) {
-          patchCostumeSlot(tc + QStringLiteral("/duelPlayerParam.xfbin"), cc, bm, am, &r.errors);
+          // 必须 patch 合并后的表（cur），不是基表 tc —— 否则 stage 用 cur 覆盖，patch 丢失。
+          const QString dpKey = QStringLiteral("duelPlayerParam.xfbin");
+          QString dpTarget = cur.count(dpKey) ? cur[dpKey] : (tc + QStringLiteral("/") + dpKey);
+          if (dpTarget != tc + QStringLiteral("/") + dpKey) {
+            QString dpPatched = rosterWork + QStringLiteral("/dp_patched_") +
+                                QString::number(seq, 10) + QStringLiteral(".xfbin");
+            QFile::remove(dpPatched);
+            if (QFile::copy(dpTarget, dpPatched)) {
+              patchCostumeSlot(dpPatched, cc, bm, am, &r.errors);
+              cur[dpKey] = dpPatched;
+            }
+          } else {
+            patchCostumeSlot(dpTarget, cc, bm, am, &r.errors);
+          }
         }
       }
     }
@@ -1127,6 +1179,27 @@ Result compile(const QString& basePath, const QString& profile,
     if (QFile::copy(src, dst)) ++staged;
   }
   r.tablesStaged = staged;
+
+  // message 表：官方 param_files.cpk 含 17 个 messageInfo（16 语言 + 2 个 substring）。
+  // 缺失会导致技能名/角色名空白（用户实测症状）。从 toolchain 基表复制进 stage。
+  {
+    const QString tcRoot = findToolchain(basePath);
+    const QString msgRoot = tcRoot + QStringLiteral("/message");
+    if (QDir(msgRoot).exists()) {
+      QDirIterator mi(msgRoot, QStringList{QStringLiteral("*.xfbin")},
+                      QDir::Files, QDirIterator::Subdirectories);
+      int mn = 0;
+      while (mi.hasNext()) {
+        const QString src = mi.next();
+        const QString rel = QDir(msgRoot).relativeFilePath(src);
+        const QString dst = stage + QStringLiteral("/data/message/") + rel;
+        QDir().mkpath(QFileInfo(dst).absolutePath());
+        if (QFile::exists(dst)) QFile::remove(dst);
+        if (QFile::copy(src, dst)) ++mn;
+      }
+      r.errors.append(QStringLiteral("message tables staged: %1").arg(mn));
+    }
+  }
 
   // 打包 CPK（内嵌工具，CREATE_NEW_CONSOLE + 不重定向输出）
   QString yac = releasePacker(work);
