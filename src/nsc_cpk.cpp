@@ -400,16 +400,24 @@ bool mergeCharacode(const QString& basePath, const QString& code, const QString&
 
   QByteArray out = b;
   out.insert(end, key + QByteArray(4, '\0'));
-  const int m = n + 1;
-  putLE32(out, sof + 4, static_cast<quint32>(m));
-  const QSet<quint32> targets = sizeTargets(b, n, 8, 0);
+  // characode 是纯记录数组：SOF+4 = count，SOF-? 处只有一个 size 字段需要 +8。
+  // 旧的 sizeTargets(b,n,8,0) 会误匹配多个字段 -> count 错、size 多加 -> 表损坏。
+  putLE32(out, sof + 4, static_cast<quint32>(n + 1));
+  // characode 表有两个 size 字段（实测基表 n=280）：
+  //   BE32 = n*8 + 8 (0x8c8=2248) 和 n*8 + 4 (0x8c4=2244)，都在记录区之前。
+  // 各 +8（新增一条记录），且只各改一次。旧的 sizeTargets 会误改别处。
   const int d = 8;
-  for (int o = 0x10; o <= sof + 8; o += 4) {
+  int updated = 0;
+  // 注意：必须包含 o == sof —— chunk 数据长度字段(n*8+4)就在 sof 处！
+  // 之前的循环 `o < sof` 漏掉它，导致 xfbin 容器长度与实际数据不符 -> 表损坏。
+  for (int o = 0x10; o <= sof; o += 4) {
     if (o + 4 > out.size()) break;
     const quint32 bev = be32(b, o);
-    const quint32 lev = le32(b, o);
-    if (targets.contains(bev)) putBE32(out, o, bev + d);
-    if (targets.contains(lev) && lev != bev) putLE32(out, o, lev + d);
+    if (bev == static_cast<quint32>(n * 8 + 8) ||
+        bev == static_cast<quint32>(n * 8 + 4)) {
+      putBE32(out, o, bev + d);
+      if (++updated >= 2) break;
+    }
   }
   QFile o(outPath);
   if (!o.open(QIODevice::WriteOnly)) { *err = "characode write failed"; return false; }

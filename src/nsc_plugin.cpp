@@ -109,7 +109,7 @@ QString NscInstaller::description() const
 
 MOBase::VersionInfo NscInstaller::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("3.7.2"));
+  return MOBase::VersionInfo(QStringLiteral("3.7.3"));
 }
 
 QList<MOBase::PluginSetting> NscInstaller::settings() const
@@ -334,6 +334,19 @@ bool NscInstaller::compileModInPlace(const QString& modDir)
 
 void NscInstaller::preparePayload(const QString& modDir, const QString& label)
 {
+  // 原始 NSC 模组（带 mod_config.ini，且有 Characters/<code>/data 或
+  // Models/<code>/data 碎片）必须保留原始结构供编译器读取。
+  // 无条件展平会破坏它：mod_config 被移走、碎片变 data.nsc_shadowed、
+  // 资源散到模组根 —— 这正是"注册失败/角色丢失"的根源。
+  const bool isNscSource =
+      QFileInfo::exists(modDir + QStringLiteral("/mod_config.ini")) &&
+      (QDir(modDir + QStringLiteral("/Characters")).exists() ||
+       QDir(modDir + QStringLiteral("/Models")).exists());
+  if (isNscSource) {
+    logLine(QStringLiteral("  payload[%1]: skipped (NSC source, keep original layout)").arg(label));
+    return;
+  }
+
   const QString backup = layoutBackupRoot();
   QStringList actions = nsc::Payload::normalizeAssets(modDir, backup);
   const int decrypted = nsc::Payload::decryptEncrypted(modDir, backup, actions);
