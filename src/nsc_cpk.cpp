@@ -1072,10 +1072,12 @@ Result compile(const QString& basePath, const QString& profile,
               used.insert(qMakePair(pg, sl));
               if (pg > page) page = pg;
             }
+            // 每页最多 12 槽（官方选人界面）。slot 越界必须换页，
+            // 否则新忍者挤进最后一页的 slot 13+ -> 选人后卡死 / 覆盖原版角色。
             int slot = 1;
             while (used.contains(qMakePair(page, slot))) {
               ++slot;
-              if (slot == 25) { ++page; slot = 1; }
+              if (slot > 12) { ++page; slot = 1; }
             }
             for (int i = before; i < after; ++i) {
               const int e = ent + i * 0x140;
@@ -1225,8 +1227,13 @@ Result compile(const QString& basePath, const QString& profile,
           QFile::remove(tmp);
           QString merr;
           const int added = mergeTable(dst, src, tmp, &merr);
-          if (added > 0) QFile::copy(tmp, dst);
-          else if (added < 0) r.errors.append("message merge failed: " + rel + " " + merr);
+          if (added > 0) {
+            QFile::remove(dst);   // QFile::copy 不覆盖已存在文件，必须先删
+            if (!QFile::copy(tmp, dst))
+              r.errors.append("message replace failed: " + rel);
+          } else if (added < 0) {
+            r.errors.append("message merge failed: " + rel + " " + merr);
+          }
         }
       }
     }
