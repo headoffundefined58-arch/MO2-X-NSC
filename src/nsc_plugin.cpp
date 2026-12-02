@@ -72,21 +72,8 @@ bool NscInstaller::init(MOBase::IOrganizer* organizer)
 
 void NscInstaller::logLine(const QString& message)
 {
+  // 不再写任何日志文件；只输出到 MO2 的调试通道。
   qDebug() << "[NscInstaller]" << message;
-
-  const QString path = QCoreApplication::applicationDirPath() +
-                       QStringLiteral("/plugins/nsc_plugin.log");
-  QFileInfo fi(path);
-  if (fi.exists() && fi.size() > (1 << 20)) {   // 1 MB 上限，超了就重开
-    QFile::remove(path);
-  }
-  QFile f(path);
-  if (!f.open(QIODevice::Append | QIODevice::Text)) {
-    return;
-  }
-  QTextStream out(&f);
-  out << QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"))
-      << "  " << message << "\n";
 }
 
 QString NscInstaller::name() const
@@ -279,6 +266,27 @@ void NscInstaller::onInstallationEnd(MOBase::IPluginInstaller::EInstallResult re
   }
   const QString modDir = newMod->absolutePath();
   logLine(QStringLiteral("installation finished: %1 -> %2").arg(newMod->name(), modDir));
+
+  // 只处理真正的 NSC 源包（带 Characters/<code>/data 或 Models/<code>/data 碎片）。
+  // 普通模组一律不碰：不展开、不归一化、不散铺、不改作者信息。
+  auto hasNscFrag = [](const QString& dir) {
+    for (const QString& top : {QStringLiteral("Characters"), QStringLiteral("Models")}) {
+      QDir root(dir + QLatin1Char('/') + top);
+      if (!root.exists()) continue;
+      for (const QString& d : root.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        const QString b = root.filePath(d);
+        if (QFileInfo::exists(b + QStringLiteral("/data/spc/playerSettingParam.bin.xfbin")) ||
+            QFileInfo::exists(b + QStringLiteral("/data.nsc_shadowed/spc/playerSettingParam.bin.xfbin"))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+  if (!hasNscFrag(modDir)) {
+    logLine(QStringLiteral("installation: not an NSC source package, leaving untouched: ") + newMod->name());
+    return;
+  }
 
   // 【2026-11-19 修复】MO2 的 Simple installer 只解最外层 zip；包内若还套着
   // .nsc/.ensc/.zip 容器（如「Naruto - Kurama Chakra Mode」里就是一个 33MB 的
