@@ -17,6 +17,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QProcess>
 #include <QStringList>
 #include <QTextStream>
 #include <QDebug>
@@ -418,31 +419,31 @@ void NscInstaller::runCompileBeforeRun()
               .arg(payloadMods)
               .arg(metaMods));
 
-  // ---- 原生步骤 2.8：编译「共用名单表 + CPK」（ADD 型新忍者）----
-  // 非原版忍者（新 characode）不能只靠散铺资源：必须注册进全局名单表。
-  // 这里把当前 profile 启用的 ADD 模组碎片合并进共用名单表，打成 param_files.cpk，
-  // 由 moddingapi 的 CPKLoader 挂载。禁用模组不参与合并 => 名单表自动剔除它。
-  // 全程 C++，无 Python、无 NSC 管理器依赖。
+  // ---- 步骤 2.8：MO2 启动前调用 Python 编译器，产出官方结构的 4 个 CPK ----
+  // 编译逻辑与官方 NSC 管理器逐字节对齐，放在 mod-tools/offline/nsc_compile.py。
+  // 用独立控制台窗口显示进度（类似 SKSE loader），并阻塞到编译结束再启动游戏。
   {
-    const QString gameRoot = gameRootPath();
-    if (!gameRoot.isEmpty()) {
-      const nsc::Cpk::Result cpk = nsc::Cpk::compile(base, profile, gameRoot, backup);
-      logLine(QStringLiteral("  cpk: add mods=%1, fragments=%2, records +%3, "
-                             "tables=%4, assets=%5, ok=%6")
-                  .arg(cpk.addMods)
-                  .arg(cpk.fragmentsMerged)
-                  .arg(cpk.recordsAdded)
-                  .arg(cpk.tablesStaged)
-                  .arg(cpk.assetsScattered)
-                  .arg(cpk.ok ? QStringLiteral("yes") : QStringLiteral("no")));
-      if (!cpk.cpkPath.isEmpty()) {
-        logLine(QStringLiteral("  cpk: built ") + cpk.cpkPath);
-      }
-      for (const QString& e : cpk.errors.mid(0, 8)) {
-        logLine(QStringLiteral("  cpk: WARN ") + e);
+    const QString script = QDir(base).absoluteFilePath(
+        QStringLiteral("../mod-tools/offline/nsc_compile.py"));
+    if (QFileInfo::exists(script)) {
+      const QString work = QFileInfo(script).absolutePath();
+      const QStringList args = QStringList()
+          << QStringLiteral("/c") << QStringLiteral("start") << QStringLiteral("/wait")
+          << QStringLiteral("python") << script
+          << QStringLiteral("--profile") << profile;
+      QProcess proc;
+      proc.setWorkingDirectory(work);
+      proc.start(QStringLiteral("cmd.exe"), args, QIODevice::ReadOnly);
+      if (!proc.waitForStarted(10000)) {
+        logLine(QStringLiteral("  cpk: FAILED to start compiler"));
+      } else {
+        const bool finished = proc.waitForFinished(20 * 60 * 1000);
+        logLine(QStringLiteral("  cpk: python compiler %1 (exit %2)")
+                    .arg(finished ? QStringLiteral("done") : QStringLiteral("timeout"))
+                    .arg(proc.exitCode()));
       }
     } else {
-      logLine(QStringLiteral("  cpk: SKIP (game root unknown)"));
+      logLine(QStringLiteral("  cpk: compiler not found: ") + script);
     }
   }
 
