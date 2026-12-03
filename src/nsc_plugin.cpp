@@ -454,8 +454,10 @@ void NscInstaller::runCompileBeforeRun()
   // 几十 KB 的完整表 → 引擎 memcpy 越界 → 选人界面/进场闪退。
   // 修复：遮蔽工作区 data 目录 + 把碎片合并进完整基底表写到 overwrite。
   // 全程只在 MO2 实例内部读写，游戏物理根零写入。
-  const nsc::Merge::Result merge = nsc::Merge::fixEnabledMods(
-      base, profile, layoutBackupRoot());
+  // v3.9.2: 禁用！fixEnabledMods 会把碎片表写进 MO2 overwrite，
+  // 覆盖 CPK 里已合并好的完整表 -> 引擎读半截表 -> 启动黑屏。
+  // 参数表已全部由 nsc_compile.py 合并进 param_files.cpk，这里不再写 overwrite。
+  nsc::Merge::Result merge;
   logLine(QStringLiteral("  tables: shadowed=%1 dirs, merged=%2 fragments, "
                          "records %3 -> %4")
               .arg(merge.shadowedDirs)
