@@ -257,7 +257,7 @@ QSet<quint32> sizeTargets(const QByteArray& base, int n, int rec, int poolLen)
 
 /// 合并一张表：base + frag -> out；返回新增记录数，失败返回 -1
 int mergeTable(const QString& path, const QString& fragPath, const QString& outPath,
-               QString* err)
+               QString* err, int suffixField = -1)
 {
   QByteArray base, frag;
   {
@@ -331,6 +331,8 @@ int mergeTable(const QString& path, const QString& fragPath, const QString& outP
                          (static_cast<qint64>(bEntries) + static_cast<qint64>(bn + i) * rec + fo);
       putLE32(fragEntries, p, static_cast<quint32>(rel));
       added.append(s);
+      // 官方 NSC 管理器给新角色的 CSP/PSP code 加 _000001 后缀
+      if (fo == suffixField) added.append("_000001");
       added.append('\0');
     }
   }
@@ -960,7 +962,7 @@ Result compile(const QString& basePath, const QString& profile,
         QDir().mkpath(QFileInfo(dst).absolutePath());
         const int before = tableCount(cur[t]);
         QString err;
-        const int added = mergeTable(cur[t], fp, dst, &err);
+        const int added = mergeTable(cur[t], fp, dst, &err, 0x10);
         if (added < 0) { r.errors.append(m.name + " psp: " + err); }
         else {
           // 修正 PSP 字段
@@ -1069,7 +1071,7 @@ Result compile(const QString& basePath, const QString& profile,
                             QStringLiteral("/") + t;
         QDir().mkpath(QFileInfo(dst).absolutePath());
         QString err;
-        const int added = mergeTable(cur[t], fp, dst, &err);
+        const int added = mergeTable(cur[t], fp, dst, &err, 0x00);
         if (added < 0) { r.errors.append(m.name + " select: " + err); }
         else if (!m.code.isAdd) {
           // 原版加服装：保留碎片作者写的 Page/Slot/CostumeIndex + CSP_code。
@@ -1298,6 +1300,29 @@ Result compile(const QString& basePath, const QString& profile,
   if (info.open(QIODevice::WriteOnly)) {
     const uchar d[8] = {0x22, 0, 0, 0, 1, 0, 0, 0};
     info.write(reinterpret_cast<const char*>(d), 8);
+  }
+  // 官方固定 CPK（resources_modmanager / cpk_assets）：内容与模组无关，
+  // 由官方管理器编译产物提供模板，幂等复制到游戏根。
+  {
+    const QString tpl = basePath + QStringLiteral("/mod-tools/official_output");
+    const struct { const char* name; uchar prio; } fixed[] = {
+        {"resources_modmanager.cpk", 0x1F},
+        {"cpk_assets.cpk", 0x20},
+    };
+    for (const auto& f : fixed) {
+      const QString src = tpl + QStringLiteral("/") + QString::fromLatin1(f.name);
+      const QString dst = api + QStringLiteral("/") + QString::fromLatin1(f.name);
+      if (QFileInfo::exists(src) && (!QFileInfo::exists(dst) ||
+          QFileInfo(src).size() != QFileInfo(dst).size())) {
+        QFile::remove(dst);
+        QFile::copy(src, dst);
+      }
+      QFile fi(dst + QStringLiteral(".info"));
+      if (fi.open(QIODevice::WriteOnly)) {
+        const uchar d[8] = {f.prio, 0, 0, 0, 1, 0, 0, 0};
+        fi.write(reinterpret_cast<const char*>(d), 8);
+      }
+    }
   }
   r.ok = true;
   return r;

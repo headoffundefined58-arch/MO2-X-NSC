@@ -418,8 +418,65 @@ void NscInstaller::runCompileBeforeRun()
               .arg(payloadMods)
               .arg(metaMods));
 
-  // step 2.8 disabled: plugin must not generate/overwrite param_files.cpk.
-  // The full official param CPK is maintained offline and deployed separately.
+  // ---- 原生步骤 2.8：编译「共用名单表 + CPK」（ADD 型新忍者）----
+  // 非原版忍者（新 characode）不能只靠散铺资源：必须注册进全局名单表。
+  // 这里把当前 profile 启用的 ADD 模组碎片合并进共用名单表，打成 param_files.cpk，
+  // 由 moddingapi 的 CPKLoader 挂载。禁用模组不参与合并 => 名单表自动剔除它。
+  // 全程 C++，无 Python、无 NSC 管理器依赖。
+  {
+    const QString gameRoot = gameRootPath();
+    if (!gameRoot.isEmpty()) {
+      const nsc::Cpk::Result cpk = nsc::Cpk::compile(base, profile, gameRoot, backup);
+      logLine(QStringLiteral("  cpk: add mods=%1, fragments=%2, records +%3, "
+                             "tables=%4, assets=%5, ok=%6")
+                  .arg(cpk.addMods)
+                  .arg(cpk.fragmentsMerged)
+                  .arg(cpk.recordsAdded)
+                  .arg(cpk.tablesStaged)
+                  .arg(cpk.assetsScattered)
+                  .arg(cpk.ok ? QStringLiteral("yes") : QStringLiteral("no")));
+      if (!cpk.cpkPath.isEmpty()) {
+        logLine(QStringLiteral("  cpk: built ") + cpk.cpkPath);
+      }
+      for (const QString& e : cpk.errors.mid(0, 8)) {
+        logLine(QStringLiteral("  cpk: WARN ") + e);
+      }
+    } else {
+      logLine(QStringLiteral("  cpk: SKIP (game root unknown)"));
+    }
+  }
+
+  // ---- 原生步骤 3：修复全局参数表 ----
+  // NSC 社区 mod 把编译器工作区原样打包，Characters/<id>/data 与 Models/<id>/data
+  // 下是几百字节的参数表碎片。MO2 的 layout_markers 含 "data"，VFS 会把这些碎片
+  // 铺成游戏的 data/ui/max/select/characterSelectParam.xfbin 等整表，覆盖原版
+  // 几十 KB 的完整表 → 引擎 memcpy 越界 → 选人界面/进场闪退。
+  // 修复：遮蔽工作区 data 目录 + 把碎片合并进完整基底表写到 overwrite。
+  // 全程只在 MO2 实例内部读写，游戏物理根零写入。
+  const nsc::Merge::Result merge = nsc::Merge::fixEnabledMods(
+      base, profile, layoutBackupRoot());
+  logLine(QStringLiteral("  tables: shadowed=%1 dirs, merged=%2 fragments, "
+                         "records %3 -> %4")
+              .arg(merge.shadowedDirs)
+              .arg(merge.fragmentsMerged)
+              .arg(merge.recordsTotal - merge.recordsAdded)
+              .arg(merge.recordsTotal));
+  logLine(QStringLiteral("  tables: base=%1 (%2 records), candidates=%3, "
+                         "rejected=%4, duplicates=%5")
+              .arg(merge.baseSource)
+              .arg(merge.baseRecords)
+              .arg(merge.fragmentCandidates)
+              .arg(merge.fragmentRejected)
+              .arg(merge.fragmentDuplicates));
+  if (!merge.finalTable.isEmpty()) {
+    logLine(QStringLiteral("  tables: wrote ") + merge.finalTable);
+  }
+  for (const QString& e : merge.errors.mid(0, 8)) {
+    logLine(QStringLiteral("  tables: WARN ") + e);
+  }
+
+  // 注意：绝不在游戏物理根建任何目录。MO2 的 VFS 在进程内虚拟出 data_win32，
+  // 游戏根保持干净（data / data_dlc 之外的目录一律不创建）。
   logLine(QStringLiteral("before-run: native prep done (expanded=%1 mods)")
               .arg(expanded));
 
