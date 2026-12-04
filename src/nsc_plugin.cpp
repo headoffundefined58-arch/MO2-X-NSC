@@ -76,10 +76,8 @@ void NscInstaller::logLine(const QString& message)
   const QString line = QDateTime::currentDateTime().toString(
       QStringLiteral("HH:mm:ss.zzz")) + QStringLiteral(" ") + message;
   qDebug() << "[NscInstaller]" << message;
-  // v3.9.3 诊断：before-run 卡死时 qDebug 无法落盘，同步写一份到 mod-tools 下，
-  // 便于精确定位卡在哪一步（每次启动覆盖，只保留本次）。
-  const QString logPath = QDir(QCoreApplication::applicationDirPath())
-      .absoluteFilePath(QStringLiteral("nsc_before_run.log"));
+  // v3.9.4 诊断：绝对路径，不依赖 applicationDirPath（插件里可能不是 MO2 根目录）。
+  const QString logPath = QStringLiteral("E:/MO2（2.5.2）/nsc_before_run.log");
   QFile f(logPath);
   if (f.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
     QTextStream ts(&f);
@@ -382,8 +380,7 @@ void NscInstaller::runCompileBeforeRun()
   const QString backup = layoutBackupRoot();
   // 诊断日志：每次启动先清空，只记录本次卡死点。
   {
-    const QString logPath = QDir(QCoreApplication::applicationDirPath())
-        .absoluteFilePath(QStringLiteral("nsc_before_run.log"));
+    const QString logPath = QStringLiteral("E:/MO2（2.5.2）/nsc_before_run.log");
     QFile::remove(logPath);
   }
   logLine(QStringLiteral("before-run: start (profile=%1, game=%2)").arg(profile, game));
