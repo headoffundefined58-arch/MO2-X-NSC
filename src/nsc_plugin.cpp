@@ -73,8 +73,23 @@ bool NscInstaller::init(MOBase::IOrganizer* organizer)
 
 void NscInstaller::logLine(const QString& message)
 {
-  // 不再写任何日志文件；只输出到 MO2 的调试通道。
+  const QString line = QDateTime::currentDateTime().toString(
+      QStringLiteral("HH:mm:ss.zzz")) + QStringLiteral(" ") + message;
   qDebug() << "[NscInstaller]" << message;
+  // v3.9.3 诊断：before-run 卡死时 qDebug 无法落盘，同步写一份到 mod-tools 下，
+  // 便于精确定位卡在哪一步（每次启动覆盖，只保留本次）。
+  const QString logPath = QDir(QCoreApplication::applicationDirPath())
+      .absoluteFilePath(QStringLiteral("nsc_before_run.log"));
+  QFile f(logPath);
+  if (f.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
+    QTextStream ts(&f);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    ts.setEncoding(QStringConverter::Utf8);
+#else
+    ts.setCodec("UTF-8");
+#endif
+    ts << line << Qt::endl;
+  }
 }
 
 QString NscInstaller::name() const
@@ -365,10 +380,17 @@ void NscInstaller::runCompileBeforeRun()
   const QString profile = m_Organizer->profileName();
   const QString game = gameShort();
   const QString backup = layoutBackupRoot();
+  // 诊断日志：每次启动先清空，只记录本次卡死点。
+  {
+    const QString logPath = QDir(QCoreApplication::applicationDirPath())
+        .absoluteFilePath(QStringLiteral("nsc_before_run.log"));
+    QFile::remove(logPath);
+  }
   logLine(QStringLiteral("before-run: start (profile=%1, game=%2)").arg(profile, game));
 
   // ---- 原生步骤 1：展开嵌套归档（zip 里套 .nsc）——MO2 只解最外层。----
   const QStringList enabled = nsc::Prepare::enabledMods(base, profile);
+  logLine(QStringLiteral("  step1 expandNested: %1 enabled mods").arg(enabled.size()));
   int expanded = 0;
   for (const QString& name : enabled) {
     const QString modDir = base + QStringLiteral("/mods/") + name;
@@ -382,7 +404,9 @@ void NscInstaller::runCompileBeforeRun()
     }
   }
 
+  logLine(QStringLiteral("  step1 done (expanded=%1)").arg(expanded));
   // ---- 原生步骤 2：布局归一化（重名目录折叠 / 包壳上移 / 散文件归位）。----
+  logLine(QStringLiteral("  step2 normalizeProfile: begin"));
   const QStringList layoutActions = nsc::Layout::normalizeProfile(base, profile, backup);
   if (!layoutActions.isEmpty()) {
     logLine(QStringLiteral("  layout: %1 action(s)").arg(layoutActions.count()));
@@ -394,14 +418,18 @@ void NscInstaller::runCompileBeforeRun()
   // ---- 原生步骤 2.5：VFS 成品化兜底 ----
   // 安装钩子没覆盖到的旧 mod（例如手动拷进来的 Sage/九尾之力）在这里补齐：
   // 展平 Resources/Files/data，解密加密 NUCC。两者都幂等。
+  logLine(QStringLiteral("  step2 done (%1 actions)").arg(layoutActions.count()));
   int payloadMods = 0;
   int metaMods = 0;
+  logLine(QStringLiteral("  step2.5 preparePayload: begin"));
   for (const QString& name : enabled) {
     const QString modDir = base + QStringLiteral("/mods/") + name;
     if (!QFileInfo(modDir).isDir()) {
       continue;
     }
+    logLine(QStringLiteral("    payload[") + name + QStringLiteral("] begin"));
     preparePayload(modDir, QStringLiteral("before-run"));
+    logLine(QStringLiteral("    payload[") + name + QStringLiteral("] done"));
 
     // 已装模组补写作者信息：安装钩子只覆盖「新装」的那一次，旧 mod 或
     // 手动拷进来的 mod 没走过。启动前幂等补一次，MO2 列表即可显示
@@ -425,18 +453,21 @@ void NscInstaller::runCompileBeforeRun()
   {
     const QString script = QDir(base).absoluteFilePath(
         QStringLiteral("../mod-tools/offline/nsc_compile.py"));
+    logLine(QStringLiteral("  step2.5 done (checked %1 mods)").arg(payloadMods));
     if (QFileInfo::exists(script)) {
       const QString work = QFileInfo(script).absolutePath();
       const QStringList args = QStringList()
           << QStringLiteral("/c") << QStringLiteral("start") << QStringLiteral("/wait")
           << QStringLiteral("python") << script
           << QStringLiteral("--profile") << profile;
+      logLine(QStringLiteral("  step2.8 cpk compile: BEGIN cmd /c start /wait python"));
       QProcess proc;
       proc.setWorkingDirectory(work);
       proc.start(QStringLiteral("cmd.exe"), args, QIODevice::ReadOnly);
       if (!proc.waitForStarted(10000)) {
         logLine(QStringLiteral("  cpk: FAILED to start compiler"));
       } else {
+        logLine(QStringLiteral("  cpk: compiler started, waiting..."));
         const bool finished = proc.waitForFinished(20 * 60 * 1000);
         logLine(QStringLiteral("  cpk: python compiler %1 (exit %2)")
                     .arg(finished ? QStringLiteral("done") : QStringLiteral("timeout"))
