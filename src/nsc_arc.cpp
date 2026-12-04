@@ -358,9 +358,10 @@ private:
 bool Archive::isArchive(const QString& fileName)
 {
   static const QStringList kSuffixes = {
-      QStringLiteral("zip"),  QStringLiteral("nsc"),  QStringLiteral("ensc"),
-      QStringLiteral("uns"),  QStringLiteral("unse"), QStringLiteral("nus4"),
-      QStringLiteral("7z"),   QStringLiteral("rar")};
+      QStringLiteral("zip"),    QStringLiteral("7z"),     QStringLiteral("rar"),
+      QStringLiteral("001"),    QStringLiteral("riomod"), QStringLiteral("nsc"),
+      QStringLiteral("ensc"),   QStringLiteral("uns"),    QStringLiteral("unse"),
+      QStringLiteral("nus4")};
   return kSuffixes.contains(QFileInfo(fileName).suffix().toLower());
 }
 

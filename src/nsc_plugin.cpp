@@ -19,7 +19,9 @@
 #include <QFileInfo>
 #include <QProcess>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <QTextStream>
+#include <QDirIterator>
 #include <QDebug>
 
 #include "nsc_arc.h"
@@ -33,10 +35,102 @@
 
 namespace {
 
-// 支持的安装器扩展名（自定义 NSC 容器）。
+// 支持的安装器扩展名：NSC 自有容器 + 常见外层归档。
+// 外层归档（zip/7z/rar/001/riomod）只有在内部确实含 NSC/ENSC/UNSE
+// 或 NSC 模组布局时才会被本插件认领，否则交回 MO2 普通安装器。
 const QStringList kNscExtensions = {
-    QStringLiteral("nsc"),  QStringLiteral("ensc"), QStringLiteral("uns"),
+    QStringLiteral("nsc"),    QStringLiteral("ensc"), QStringLiteral("uns"),
+    QStringLiteral("unse"),   QStringLiteral("nus4"), QStringLiteral("zip"),
+    QStringLiteral("7z"),     QStringLiteral("rar"),  QStringLiteral("001"),
+    QStringLiteral("riomod")};
+
+const QStringList kInnerModExtensions = {
+    QStringLiteral("nsc"), QStringLiteral("ensc"), QStringLiteral("uns"),
     QStringLiteral("unse"), QStringLiteral("nus4")};
+
+bool suffixIn(const QString& fileName, const QStringList& suffixes)
+{
+  return suffixes.contains(QFileInfo(fileName).suffix().toLower());
+}
+
+bool looksLikeNscLayout(const QString& dir)
+{
+  if (QFileInfo::exists(dir + QStringLiteral("/mod_config.ini")) ||
+      QFileInfo::exists(dir + QStringLiteral("/nsc_mod.json"))) {
+    return true;
+  }
+  for (const QString& d : {QStringLiteral("Characters"), QStringLiteral("Models"),
+                           QStringLiteral("Resources"), QStringLiteral("Stages")}) {
+    if (QFileInfo(dir + QStringLiteral("/") + d).isDir()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// 外层归档是否真的含有 NSC/ENSC/UNSE 内层包或 NSC 模组布局。
+bool outerArchiveContainsNsc(const QString& archivePath)
+{
+  QTemporaryDir tmp;
+  if (!tmp.isValid()) {
+    return false;
+  }
+  QString err;
+  if (!nsc::Archive::extract(archivePath, tmp.path(), nullptr, &err)) {
+    qDebug() << "[NscInstaller] outer probe failed:" << err;
+    return false;
+  }
+  QDirIterator it(tmp.path(), QDir::Files | QDir::Hidden,
+                  QDirIterator::Subdirectories);
+  while (it.hasNext()) {
+    const QString f = it.next();
+    if (suffixIn(f, kInnerModExtensions)) {
+      return true;
+    }
+  }
+  QDirIterator dit(tmp.path(), QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden,
+                   QDirIterator::Subdirectories);
+  while (dit.hasNext()) {
+    if (looksLikeNscLayout(dit.next())) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// 判断已安装模组的类型：add 角色需要 CPK 编译，散铺资源不需要。
+QString classifyInstalledMod(const QString& modDir)
+{
+  QDirIterator it(modDir, QDir::Files | QDir::Hidden,
+                  QDirIterator::Subdirectories);
+  bool hasCharacterConfig = false;
+  bool hasResourceData = false;
+  bool hasLooseData = false;
+  while (it.hasNext()) {
+    const QString f = it.next();
+    const QFileInfo info(f);
+    if (info.fileName().compare(QStringLiteral("character_config.ini"),
+                                Qt::CaseInsensitive) == 0) {
+      hasCharacterConfig = true;
+    }
+    const QString lower = f.toLower();
+    if (lower.contains(QStringLiteral("/resources/files/data/")) &&
+        info.isFile()) {
+      hasResourceData = true;
+    }
+    if (lower.contains(QStringLiteral("/data/")) && info.isFile() &&
+        info.suffix().compare(QStringLiteral("xfbin"), Qt::CaseInsensitive) == 0) {
+      hasLooseData = true;
+    }
+  }
+  if (hasCharacterConfig || hasResourceData) {
+    return QStringLiteral("add_cpk");
+  }
+  if (hasLooseData) {
+    return QStringLiteral("loose");
+  }
+  return QStringLiteral("replace");
+}
 
 }  // namespace
 
@@ -110,7 +204,7 @@ QString NscInstaller::description() const
 
 MOBase::VersionInfo NscInstaller::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("3.7.5"));
+  return MOBase::VersionInfo(QStringLiteral("3.9.5"));
 }
 
 QList<MOBase::PluginSetting> NscInstaller::settings() const
@@ -221,6 +315,19 @@ MOBase::IPluginInstaller::EInstallResult NscInstaller::install(
     return MOBase::IPluginInstaller::RESULT_NOTATTEMPTED;
   }
 
+  // 外层归档（zip/7z/rar/001/riomod）先探测内容：只有里面真的有
+  // NSC/ENSC/UNSE 或 NSC 模组布局才接管，否则交回 MO2 普通安装器，
+  // 避免把玩家的普通压缩包全部劫走。
+  const QString suffix = QFileInfo(archiveName).suffix().toLower();
+  if ((suffix == QLatin1String("zip") || suffix == QLatin1String("7z") ||
+       suffix == QLatin1String("rar") || suffix == QLatin1String("001") ||
+       suffix == QLatin1String("riomod")) &&
+      !outerArchiveContainsNsc(archiveName)) {
+    logLine(QStringLiteral("install: skip outer archive without NSC payload: ") +
+            archiveName);
+    return MOBase::IPluginInstaller::RESULT_NOTATTEMPTED;
+  }
+
   // 给一个默认 mod 名（去掉扩展名）。
   if (modName->isEmpty()) {
     modName.update(QFileInfo(archiveName).completeBaseName(),
@@ -307,6 +414,21 @@ void NscInstaller::onInstallationEnd(MOBase::IPluginInstaller::EInstallResult re
   // 最后一步：把 NSC 工作区路径展平成 VFS 可散读结构，并解密 NUCC payload。
   // 这一步在 Sage Kabuto / 九尾之力上实测是「生效」与「没反应」的分界线。
   preparePayload(modDir, QStringLiteral("install"));
+
+  // 分类并写 nsc_mod.json，供 MO2 侧识别 add 角色（需 CPK 编译）与散铺模组。
+  const QString kind = classifyInstalledMod(modDir);
+  QFile meta(modDir + QStringLiteral("/nsc_mod.json"));
+  if (meta.open(QIODevice::WriteOnly | QIODevice::Text)) {
+    const QByteArray json =
+        "{\n  \"kind\": \"" + kind.toUtf8() +
+        "\",\n  \"name\": \"" + QFileInfo(modDir).fileName().toUtf8() +
+        "\",\n  \"version\": \"\",\n  \"needsCpk\": " +
+        (kind == QLatin1String("add_cpk") ? "true" : "false") +
+        ",\n  \"globalOverrides\": false\n}\n";
+    meta.write(json);
+    meta.close();
+  }
+  logLine(QStringLiteral("  installation payload kind: ") + kind);
 
   // 作者信息写进 MO2：读 mod_config.ini -> meta.ini + mod_icon.png -> thumbnail.png。
   // 必须在 preparePayload 之后（头文件夹可能刚被剥掉），并在此处同步一次，
@@ -565,19 +687,20 @@ bool NscInstaller::unpackMod(const QString& archiveName, const QString& modDir)
   // 3.5) VFS 成品化：展平 Resources/Files/data 链，解密加密 NUCC。
   preparePayload(modDir, QStringLiteral("unpack"));
 
-  // 4) 写元数据 nsc_mod.json（replace 类型，与原 Python 版一致）。
+  // 4) 写元数据：区分 add 角色（需要 CPK 编译）与散铺/替换模组。
+  const QString kind = classifyInstalledMod(modDir);
   const QString metaPath = modDir + QStringLiteral("/nsc_mod.json");
-  if (!QFileInfo::exists(metaPath)) {
-    QFile f(metaPath);
-    if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
-      const QByteArray json =
-          "{\n  \"kind\": \"replace\",\n  \"name\": \"" +
-          QFileInfo(modDir).fileName().toUtf8() +
-          "\",\n  \"version\": \"\",\n  \"globalOverrides\": false\n}\n";
-      f.write(json);
-      f.close();
-    }
+  QFile f(metaPath);
+  if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+    const QByteArray json =
+        "{\n  \"kind\": \"" + kind.toUtf8() +
+        "\",\n  \"name\": \"" + QFileInfo(modDir).fileName().toUtf8() +
+        "\",\n  \"version\": \"\",\n  \"needsCpk\": " +
+        (kind == QLatin1String("add_cpk") ? "true" : "false") +
+        ",\n  \"globalOverrides\": false\n}\n";
+    f.write(json);
+    f.close();
   }
-  logLine(QStringLiteral("unpack OK: ") + archiveName);
+  logLine(QStringLiteral("unpack OK [%1]: %2").arg(kind, archiveName));
   return true;
 }
