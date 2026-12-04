@@ -98,21 +98,90 @@ bool outerArchiveContainsNsc(const QString& archivePath)
   return false;
 }
 
-// 判断已安装模组的类型：add 角色需要 CPK 编译，散铺资源不需要。
+// 读取游戏原版 characode.bin.xfbin 的角色码集合。
+// 格式：sof = 0x34 + BE32@0x10；count@sof+4；每条 8 字节，取前 4 字节为码。
+// 这张表是自产工作流的第一步产物（从游戏 data1.cpk 提取，见 extract_game_base.py），
+// 用它判定模组角色码是「新增 add」还是「对上原版」。
+bool loadVanillaCodes(QSet<QString>& out)
+{
+  const QString p = QStringLiteral(
+      "E:/MO2（2.5.2）/mod-tools/offline/game_compact_base/characode.bin.xfbin");
+  QFile f(p);
+  if (!f.open(QIODevice::ReadOnly)) {
+    return false;
+  }
+  const QByteArray d = f.readAll();
+  if (d.size() < 0x60) {
+    return false;
+  }
+  auto be32 = [&](int o) -> quint32 {
+    return (quint32(uchar(d[o])) << 24) | (quint32(uchar(d[o + 1])) << 16) |
+           (quint32(uchar(d[o + 2])) << 8) | quint32(uchar(d[o + 3]));
+  };
+  const int sof = 0x34 + static_cast<int>(be32(0x10));
+  if (sof + 8 > d.size()) {
+    return false;
+  }
+  const int n = static_cast<int>(be32(sof + 4));
+  for (int i = 0; i < n; ++i) {
+    const int q = sof + 8 + i * 8;
+    if (q + 4 > d.size()) {
+      break;
+    }
+    QByteArray code = d.mid(q, 4);
+    while (!code.isEmpty() && code.endsWith('\0')) {
+      code.chop(1);
+    }
+    if (!code.isEmpty()) {
+      out.insert(QString::fromLatin1(code));
+    }
+  }
+  return !out.isEmpty();
+}
+
+// 判断已安装模组的类型。判据按用户要求：
+//   * 模组里有「新增角色码」（不在原版 characode 表）→ add_cpk，必须编译 CPK。
+//   * 角色码对上原版（替换型，如 1hkg 猿飞日斩）→ loose，散铺即可，不编译。
+//   * 模组内没有 NSC 角色结构、只有散资源 → loose，直接解压散铺。
 QString classifyInstalledMod(const QString& modDir)
 {
+  // 模组角色码 = Characters/<code>/ 目录名（data 或 data.nsc_shadowed 均可）。
+  QStringList modCodes;
+  QDir charsDir(modDir + QStringLiteral("/Characters"));
+  if (charsDir.exists()) {
+    for (const QString& d :
+         charsDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+      modCodes << d;
+    }
+  }
+
+  QSet<QString> vanilla;
+  const bool haveVanilla = loadVanillaCodes(vanilla);
+  bool hasAdd = false;
+  bool hasVanillaChar = false;
+  for (const QString& code : modCodes) {
+    if (haveVanilla && vanilla.contains(code)) {
+      hasVanillaChar = true;
+    } else if (!code.isEmpty()) {
+      // 找不到原版表时保守当作 add（宁可多编译，不可漏角色）。
+      hasAdd = true;
+    }
+  }
+  if (hasAdd) {
+    return QStringLiteral("add_cpk");
+  }
+  if (hasVanillaChar) {
+    return QStringLiteral("loose");
+  }
+
+  // 没有 Characters/ 结构：看看是不是纯散资源包。
   QDirIterator it(modDir, QDir::Files | QDir::Hidden,
                   QDirIterator::Subdirectories);
-  bool hasCharacterConfig = false;
   bool hasResourceData = false;
   bool hasLooseData = false;
   while (it.hasNext()) {
     const QString f = it.next();
     const QFileInfo info(f);
-    if (info.fileName().compare(QStringLiteral("character_config.ini"),
-                                Qt::CaseInsensitive) == 0) {
-      hasCharacterConfig = true;
-    }
     const QString lower = f.toLower();
     if (lower.contains(QStringLiteral("/resources/files/data/")) &&
         info.isFile()) {
@@ -123,10 +192,7 @@ QString classifyInstalledMod(const QString& modDir)
       hasLooseData = true;
     }
   }
-  if (hasCharacterConfig || hasResourceData) {
-    return QStringLiteral("add_cpk");
-  }
-  if (hasLooseData) {
+  if (hasResourceData || hasLooseData) {
     return QStringLiteral("loose");
   }
   return QStringLiteral("replace");
@@ -204,7 +270,7 @@ QString NscInstaller::description() const
 
 MOBase::VersionInfo NscInstaller::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("3.9.5"));
+  return MOBase::VersionInfo(QStringLiteral("4.0.0"));
 }
 
 QList<MOBase::PluginSetting> NscInstaller::settings() const
@@ -575,11 +641,15 @@ void NscInstaller::runCompileBeforeRun()
     logLine(QStringLiteral("  step2.5 done (checked %1 mods)").arg(payloadMods));
     if (QFileInfo::exists(script)) {
       const QString work = QFileInfo(script).absolutePath();
+      // --from-launcher 是必需开关：nsc_compile.py 的 main() 在没有它时是 no-op
+      // （历史遗留：早期为了不让 MO2 启动阻塞而加的守卫）。用户要求启动前自动
+      // 编译，这里必须显式打开，否则编译脚本秒退、CPK 永远是旧的。
       const QStringList args = QStringList()
           << QStringLiteral("/c") << QStringLiteral("start") << QStringLiteral("/wait")
           << QStringLiteral("python") << script
-          << QStringLiteral("--profile") << profile;
-      logLine(QStringLiteral("  step2.8 cpk compile: BEGIN cmd /c start /wait python"));
+          << QStringLiteral("--profile") << profile
+          << QStringLiteral("--from-launcher");
+      logLine(QStringLiteral("  step2.8 cpk compile: BEGIN (auto, --from-launcher)"));
       QProcess proc;
       proc.setWorkingDirectory(work);
       proc.start(QStringLiteral("cmd.exe"), args, QIODevice::ReadOnly);

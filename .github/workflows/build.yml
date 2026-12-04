@@ -74,11 +74,8 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force deploy | Out-Null
           $dll = Get-ChildItem -Recurse build -Filter nsc_plugin.dll | Select-Object -First 1
-          $json = Get-ChildItem -Recurse build -Filter nsc_plugin.json | Select-Object -First 1
           if (-not $dll) { throw "nsc_plugin.dll not found after build" }
-          if (-not $json) { throw "nsc_plugin.json not found after build" }
           Copy-Item $dll.FullName  deploy/nsc_plugin.dll
-          Copy-Item $json.FullName deploy/nsc_plugin.json
           $gallery = Get-ChildItem -Recurse build -Filter nsc_gallery.dll | Select-Object -First 1
           $gjson = Get-ChildItem -Recurse build -Filter nsc_gallery.json | Select-Object -First 1
           if ($gallery) { Copy-Item $gallery.FullName deploy/nsc_gallery.dll }
@@ -91,7 +88,6 @@ jobs:
           name: nsc_plugin
           path: |
             deploy/nsc_plugin.dll
-            deploy/nsc_plugin.json
             deploy/nsc_gallery.dll
             deploy/nsc_gallery.json
 
@@ -107,7 +103,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             gh release create $tag --title "CI latest build" --notes "Automated build of nsc_plugin.dll (${{ github.sha }})"
           }
-          gh release upload $tag deploy/nsc_plugin.dll deploy/nsc_plugin.json --clobber
+          gh release upload $tag deploy/nsc_plugin.dll --clobber
           if (Test-Path deploy/nsc_gallery.dll) {
             gh release upload $tag deploy/nsc_gallery.dll deploy/nsc_gallery.json --clobber
           }

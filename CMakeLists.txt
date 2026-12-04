@@ -66,13 +66,8 @@ set_target_properties(nsc_plugin PROPERTIES
     CXX_STANDARD_REQUIRED ON
     AUTOMOC ON)
 
-# 把 companion 元数据 json 放到构建产物旁边（MO2 同时也会读取 Q_PLUGIN_METADATA 内嵌的
-# 元数据，这里再放一份只是双保险）。
-add_custom_command(TARGET nsc_plugin POST_BUILD
-    COMMAND "${CMAKE_COMMAND}" -E copy
-            "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_plugin.json"
-            "$<TARGET_FILE_DIR:nsc_plugin>/nsc_plugin.json"
-    VERBATIM)
+# nsc_plugin.json 只作为 Q_PLUGIN_METADATA(FILE ...) 的编译期输入，
+# 元数据已内嵌进 DLL；不再向构建目录/部署目录复制外部 json —— 插件只需一个 DLL。
 
 # ---------------------------------------------------------------------------
 # 第二个插件：nsc_gallery.dll（IPluginTool）
