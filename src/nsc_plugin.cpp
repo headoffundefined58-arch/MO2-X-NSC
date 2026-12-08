@@ -632,38 +632,28 @@ void NscInstaller::runCompileBeforeRun()
               .arg(payloadMods)
               .arg(metaMods));
 
-  // ---- 步骤 2.8：MO2 启动前调用 Python 编译器，产出官方结构的 4 个 CPK ----
-  // 编译逻辑与官方 NSC 管理器逐字节对齐，放在 mod-tools/offline/nsc_compile.py。
-  // 用独立控制台窗口显示进度（类似 SKSE loader），并阻塞到编译结束再启动游戏。
+  // ---- 原生步骤 2.8：MO2 插件内置 C++ 编译器，产出官方结构 CPK ----
+  // 把 NSC 管理器的表合并/打包流程做进插件本体：从内嵌官方 26 张基表 +
+  // 当前启用模组的碎片合并名单表，调内嵌 YACpkTool 打 param_files.cpk，
+  // 部署到游戏根 moddingapi/mods/base_game。零 Python 子进程、零 NSC DLL。
   {
-    const QString script = QDir(base).absoluteFilePath(
-        QStringLiteral("../mod-tools/offline/nsc_compile.py"));
-    logLine(QStringLiteral("  step2.5 done (checked %1 mods)").arg(payloadMods));
-    if (QFileInfo::exists(script)) {
-      const QString work = QFileInfo(script).absolutePath();
-      // --from-launcher 是必需开关：nsc_compile.py 的 main() 在没有它时是 no-op
-      // （历史遗留：早期为了不让 MO2 启动阻塞而加的守卫）。用户要求启动前自动
-      // 编译，这里必须显式打开，否则编译脚本秒退、CPK 永远是旧的。
-      const QStringList args = QStringList()
-          << QStringLiteral("/c") << QStringLiteral("start") << QStringLiteral("/wait")
-          << QStringLiteral("python") << script
-          << QStringLiteral("--profile") << profile
-          << QStringLiteral("--from-launcher");
-      logLine(QStringLiteral("  step2.8 cpk compile: BEGIN (auto, --from-launcher)"));
-      QProcess proc;
-      proc.setWorkingDirectory(work);
-      proc.start(QStringLiteral("cmd.exe"), args, QIODevice::ReadOnly);
-      if (!proc.waitForStarted(10000)) {
-        logLine(QStringLiteral("  cpk: FAILED to start compiler"));
-      } else {
-        logLine(QStringLiteral("  cpk: compiler started, waiting..."));
-        const bool finished = proc.waitForFinished(20 * 60 * 1000);
-        logLine(QStringLiteral("  cpk: python compiler %1 (exit %2)")
-                    .arg(finished ? QStringLiteral("done") : QStringLiteral("timeout"))
-                    .arg(proc.exitCode()));
-      }
-    } else {
-      logLine(QStringLiteral("  cpk: compiler not found: ") + script);
+    const QString gameRoot = gameRootPath();
+    logLine(QStringLiteral("  step2.8 cpk compile: BEGIN (native C++)"));
+    const nsc::Cpk::Result cr =
+        nsc::Cpk::compile(base, profile, gameRoot, backup);
+    logLine(QStringLiteral("  cpk native: ok=%1 add=%2 merged=%3 records=%4 "
+                           "tables=%5 assets=%6")
+                .arg(cr.ok ? QStringLiteral("yes") : QStringLiteral("no"))
+                .arg(cr.addMods)
+                .arg(cr.fragmentsMerged)
+                .arg(cr.recordsAdded)
+                .arg(cr.tablesStaged)
+                .arg(cr.assetsScattered));
+    if (!cr.cpkPath.isEmpty()) {
+      logLine(QStringLiteral("  cpk native: ") + cr.cpkPath);
+    }
+    for (const QString& e : cr.errors.mid(0, 8)) {
+      logLine(QStringLiteral("  cpk native WARN: ") + e);
     }
   }
 
