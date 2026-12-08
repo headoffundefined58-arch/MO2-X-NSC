@@ -1208,6 +1208,37 @@ Result compile(const QString& basePath, const QString& profile,
     QDir().mkpath(QFileInfo(dst).absolutePath());
     if (QFile::copy(src, dst)) ++staged;
   }
+
+  // 官方 NSC 管理的 param_files.cpk 除 26 张参数表外，还包含
+  // data/message/WIN64/<lang>/messageInfo.bin.xfbin 共 15 个语言文本（约 48MB）。
+  // 缺这些文件游戏读不到文本 -> 启动黑屏。从 toolchain 的 ParamFiles/NSC
+  // 复制到 stage，一起打进 CPK。
+  {
+    QString msgSrc = tc + QStringLiteral("/message/WIN64");
+    const QString tcRel = QStringLiteral("/mod-tools/toolchain") +
+        QStringLiteral("/nsc_2.0.1.1_ex/net10.0-windows10.0.26100.0/ParamFiles/NSC/message/WIN64");
+    if (!QFileInfo(msgSrc).isDir() &&
+        QFileInfo(basePath + tcRel).isDir()) msgSrc = basePath + tcRel;
+    if (!QFileInfo(msgSrc).isDir() &&
+        QFileInfo(QFileInfo(basePath).absolutePath() + tcRel).isDir()) {
+      msgSrc = QFileInfo(basePath).absolutePath() + tcRel;
+    }
+    if (QFileInfo(msgSrc).isDir()) {
+      QDirIterator mi(msgSrc, QStringList{QStringLiteral("messageInfo.bin.xfbin")},
+                      QDir::Files, QDirIterator::Subdirectories);
+      int nmsg = 0;
+      while (mi.hasNext()) {
+        const QString src = mi.next();
+        const QString rel = QDir(msgSrc).relativeFilePath(src);
+        const QString dst = stage + QStringLiteral("/data/message/WIN64/") + rel;
+        QDir().mkpath(QFileInfo(dst).absolutePath());
+        if (QFile::copy(src, dst)) ++nmsg;
+      }
+      r.tablesStaged += nmsg;
+    } else {
+      r.errors.append(QStringLiteral("message/WIN64 not found under toolchain; CPK will lack game text"));
+    }
+  }
   r.tablesStaged = staged;
 
   // 打包 CPK（内嵌工具，CREATE_NEW_CONSOLE + 不重定向输出）
