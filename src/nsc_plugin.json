@@ -1,7 +1,7 @@
 {
   "name": "NSC Installer & Compiler",
   "author": "Icarus",
-  "version": "4.0.0",
+  "version": "4.2.0",
   "description": "Install NSC/ENSC mods for NARUTO X BORUTO (Storm Connections): expand nested archives at any depth, flatten NSC workspace layouts, decrypt NUCC payloads, and surface mod_config.ini author/version/description plus mod_icon.png as MO2 metadata and thumbnail. Only active for NSC game instances.",
   "type": "installer",
   "enabled": true

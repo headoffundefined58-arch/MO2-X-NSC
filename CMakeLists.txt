@@ -99,3 +99,23 @@ add_custom_command(TARGET nsc_gallery POST_BUILD
             "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_gallery.json"
             "$<TARGET_FILE_DIR:nsc_gallery>/nsc_gallery.json"
     VERBATIM)
+
+# ---------------------------------------------------------------------------
+# 离线 golden test：headless exe，只链接 nsc_cpk.cpp（生效序列化路径），
+# 不加载 MO2 / 不启动游戏。CI 用它做「序列化修复」的生死闸门。
+# ---------------------------------------------------------------------------
+enable_testing()
+add_executable(nsc_golden_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/golden_test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_cpk.cpp")
+target_include_directories(nsc_golden_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(nsc_golden_test PRIVATE Qt6::Core)
+if(WIN32)
+    target_link_libraries(nsc_golden_test PRIVATE shell32)
+endif()
+set_target_properties(nsc_golden_test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON)
+add_test(NAME nsc_golden
+         COMMAND nsc_golden_test "${CMAKE_CURRENT_SOURCE_DIR}/tests/golden")

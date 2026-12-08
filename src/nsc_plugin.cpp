@@ -270,7 +270,7 @@ QString NscInstaller::description() const
 
 MOBase::VersionInfo NscInstaller::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("4.0.0"));
+  return MOBase::VersionInfo(QStringLiteral("4.2.0"));
 }
 
 QList<MOBase::PluginSetting> NscInstaller::settings() const
@@ -637,23 +637,35 @@ void NscInstaller::runCompileBeforeRun()
   // 当前启用模组的碎片合并名单表，调内嵌 YACpkTool 打 param_files.cpk，
   // 部署到游戏根 moddingapi/mods/base_game。零 Python 子进程、零 NSC DLL。
   {
-    const QString gameRoot = gameRootPath();
-    logLine(QStringLiteral("  step2.8 cpk compile: BEGIN (native C++)"));
+    // CPK 本体只写 MO2 实例域 staging，游戏物理根零写入。
+    const QString staging = base + QStringLiteral("/_nsc_staging");
+    QDir().mkpath(staging);
+    logLine(QStringLiteral("  step2.8 cpk compile: BEGIN (native C++, staging)"));
     const nsc::Cpk::Result cr =
-        nsc::Cpk::compile(base, profile, gameRoot, backup);
+        nsc::Cpk::compile(base, profile, staging, backup);
     logLine(QStringLiteral("  cpk native: ok=%1 add=%2 merged=%3 records=%4 "
-                           "tables=%5 assets=%6")
+                           "tables=%5 assets=%6 staging=%7")
                 .arg(cr.ok ? QStringLiteral("yes") : QStringLiteral("no"))
                 .arg(cr.addMods)
                 .arg(cr.fragmentsMerged)
                 .arg(cr.recordsAdded)
                 .arg(cr.tablesStaged)
-                .arg(cr.assetsScattered));
+                .arg(cr.assetsScattered)
+                .arg(cr.stagingPath));
     if (!cr.cpkPath.isEmpty()) {
       logLine(QStringLiteral("  cpk native: ") + cr.cpkPath);
     }
     for (const QString& e : cr.errors.mid(0, 8)) {
       logLine(QStringLiteral("  cpk native WARN: ") + e);
+    }
+    if (cr.ok) {
+      QStringList pubErrors;
+      const bool published = nsc::Cpk::publishStagingToOverwrite(base, staging, &pubErrors);
+      logLine(QStringLiteral("  staging publish: %1 -> overwrite/moddingapi/mods/base_game")
+                  .arg(published ? QStringLiteral("ok") : QStringLiteral("FAILED")));
+      for (const QString& e : pubErrors.mid(0, 8)) {
+        logLine(QStringLiteral("  staging publish WARN: ") + e);
+      }
     }
   }
 

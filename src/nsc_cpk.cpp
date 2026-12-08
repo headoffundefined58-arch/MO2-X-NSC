@@ -14,8 +14,11 @@
 #include <QThread>
 
 #include <algorithm>
+#include <climits>
+#include <cstdint>
 #include <cstring>
 #include <map>
+#include <utility>
 #include <vector>
 
 #ifdef Q_OS_WIN
@@ -38,6 +41,16 @@ namespace Cpk {
 namespace {
 
 constexpr int TAIL = 20;
+// 生效路径已由官方基表 + 21:24 好产物逐字节坐实的常量。
+constexpr int REC_SIZE = 0x140;
+constexpr int STR_FIELDS[] = {0x00, 0x18, 0x28, 0x30, 0x38, 0x130};
+constexpr int N_STR = 6;
+constexpr int SOF_LO = 0x100, SOF_HI = 0x400;
+constexpr int COUNT_REL = 4, RECORDS_REL = 0x10;
+constexpr int PAGE_OFF = 0x08, SLOT_OFF = 0x0C, COSTUME_OFF = 0x10;
+constexpr int MAX_SLOT = 24;
+static_assert(REC_SIZE == 320 && N_STR == 6 && STR_FIELDS[5] == 0x130);
+static_assert(RECORDS_REL == 0x10 && TAIL == 20);
 
 struct TableSpec {
   int rec;
@@ -255,7 +268,172 @@ QSet<quint32> sizeTargets(const QByteArray& base, int n, int rec, int poolLen)
   return out;
 }
 
-/// 合并一张表：base + frag -> out；返回新增记录数，失败返回 -1
+// ---- ConvertToFile 式整表重建 -------------------------------------------
+// 旧实现把碎片字节追加到原池尾部、只给旧指针加 delta；引擎不认这种布局并黑屏。
+// 官方管理器是「反序列化 -> 对象合并 -> 整表重建」：按记录顺序重排紧凑字符串池，
+// 逐字段重算 6 个相对指针，回填 count / 两个 3 字节 BE 长度字段，保留 trailer。
+//
+// 离线实证（tests/golden/characterSelectParam.*）：重建输出与 21:24 官方好产物
+// 逐字节相同，除 4 个官方写入的「不透明校验字」（头部 sof-0x20/-0x14/-0x8 与
+// trailer+9 处 0x79xxxx）。这些字与原版基表不同却能正常进标题，属于加载器私有
+// 元数据，golden test 对它们做归一化后要求全字节相等。
+struct Rec {
+  QByteArray raw;
+  QByteArray str[N_STR];
+};
+
+bool deserializeRecords(const QByteArray& d, int sof, int n, int rec,
+                        const std::vector<int>& sfields, int poolEnd,
+                        std::vector<Rec>* out, QString* err)
+{
+  const qint64 poolStart = static_cast<qint64>(sof) + RECORDS_REL +
+                           static_cast<qint64>(n) * rec;
+  if (poolStart < 0 || poolStart > poolEnd || poolEnd > d.size()) {
+    if (err) *err = "deserialize: pool boundary OOB";
+    return false;
+  }
+  out->clear();
+  out->reserve(static_cast<size_t>(n));
+  for (int i = 0; i < n; ++i) {
+    const int e = sof + RECORDS_REL + i * rec;
+    if (e < 0 || e + rec > d.size()) {
+      if (err) *err = "deserialize: record OOB";
+      return false;
+    }
+    Rec r;
+    r.raw = d.mid(e, rec);
+    for (size_t k = 0; k < sfields.size() && k < N_STR; ++k) {
+      const int fo = sfields[k];
+      if (fo < 0 || fo + 4 > rec) continue;
+      const quint32 off = le32(r.raw, fo);
+      if (!off) continue;
+      const qint64 t = static_cast<qint64>(e) + fo + off;
+      if (t < poolStart || t >= d.size()) {
+        if (err) *err = "deserialize: string pointer outside pool";
+        return false;
+      }
+      int z = static_cast<int>(t);
+      while (z < d.size() && d.at(z) != 0) ++z;
+      if (z >= d.size()) {
+        if (err) *err = "deserialize: unterminated string";
+        return false;
+      }
+      r.str[k] = d.mid(static_cast<int>(t), z - static_cast<int>(t));
+    }
+    out->push_back(std::move(r));
+  }
+  return true;
+}
+
+bool rebuildTable(const QByteArray& base, const QByteArray& frag,
+                  const TableSpec& spec, int suffixField,
+                  QByteArray* out, int* added, QString* err)
+{
+  int bver = 0, bn = 0, fver = 0, fn = 0;
+  const int bsof = locateSof(base, &bver, &bn);
+  const int fsof = locateSof(frag, &fver, &fn);
+  if (bsof < 0 || fsof < 0 || bsof < SOF_LO || bsof >= SOF_HI) {
+    if (err) *err = "locate failed";
+    return false;
+  }
+  const int rec = spec.rec;
+  const int tailLen = spec.hasPool ? TAIL : 0;
+  const int bPoolEnd = base.size() - tailLen;
+  const int fPoolEnd = frag.size() - tailLen;
+  std::vector<int> sfields = spec.fieldsKnown ? spec.strFields
+                                             : detectStringFields(base, bsof, bn, rec);
+  std::sort(sfields.begin(), sfields.end());
+  if (sfields.empty()) {
+    if (err) *err = "no string fields resolved";
+    return false;
+  }
+
+  std::vector<Rec> baseRecs, fragRecs;
+  if (!deserializeRecords(base, bsof, bn, rec, sfields, bPoolEnd, &baseRecs, err) ||
+      !deserializeRecords(frag, fsof, fn, rec, sfields, fPoolEnd, &fragRecs, err)) {
+    return false;
+  }
+  // 官方 NSC 管理器给新角色的 CSP/PSP code 加 _000001 后缀。
+  if (suffixField >= 0) {
+    for (size_t k = 0; k < sfields.size(); ++k) {
+      if (sfields[k] != suffixField) continue;
+      for (Rec& r : fragRecs) {
+        if (!r.str[k].isEmpty()) r.str[k].append("_000001");
+      }
+    }
+  }
+
+  std::vector<Rec> merged = baseRecs;
+  merged.insert(merged.end(), fragRecs.begin(), fragRecs.end());
+  const int newN = static_cast<int>(merged.size());
+  const int newEntries = bsof + RECORDS_REL;
+  const qint64 newPoolStart64 = static_cast<qint64>(newEntries) +
+                                static_cast<qint64>(newN) * rec;
+  if (newPoolStart64 < 0 || newPoolStart64 > INT32_MAX) {
+    if (err) *err = "merged table too large";
+    return false;
+  }
+  const int newPoolStart = static_cast<int>(newPoolStart64);
+
+  // 每条记录按字段序拼接自己的字符串，单个 NUL 结尾（紧凑池，无 8 字节填充）。
+  QByteArray pool;
+  std::vector<std::vector<qint64>> rel(newN, std::vector<qint64>(sfields.size(), -1));
+  for (int i = 0; i < newN; ++i) {
+    const Rec& r = merged[static_cast<size_t>(i)];
+    for (size_t k = 0; k < sfields.size() && k < N_STR; ++k) {
+      if (r.str[k].isEmpty()) continue;
+      rel[static_cast<size_t>(i)][k] = pool.size();
+      pool.append(r.str[k]);
+      pool.append('\0');
+    }
+  }
+
+  QByteArray result;
+  result.reserve(newPoolStart + pool.size() + tailLen);
+  result.append(base.left(newEntries));
+  for (int i = 0; i < newN; ++i) {
+    QByteArray e = merged[static_cast<size_t>(i)].raw;
+    const int recordAddr = newEntries + i * rec;
+    for (size_t k = 0; k < sfields.size(); ++k) {
+      if (rel[static_cast<size_t>(i)][k] < 0) continue;
+      const qint64 f = static_cast<qint64>(newPoolStart) + rel[static_cast<size_t>(i)][k]
+                     - (static_cast<qint64>(recordAddr) + sfields[k]);
+      if (f < 0 || f > UINT32_MAX) {
+        if (err) *err = "rebuilt pointer overflow";
+        return false;
+      }
+      putLE32(e, sfields[k], static_cast<quint32>(f));
+    }
+    result.append(e);
+  }
+  result.append(pool);
+  if (tailLen) result.append(base.right(tailLen));
+  putLE32(result, bsof + COUNT_REL, static_cast<quint32>(newN));
+
+  // 两个 3 字节大端长度字段 = sof-0x10 / sof-0x4，增量 = 文件长度差。
+  const int oldPoolLen = bPoolEnd - (bsof + RECORDS_REL + bn * rec);
+  const qint64 dlen64 = static_cast<qint64>(pool.size()) - oldPoolLen +
+                        static_cast<qint64>(newN - bn) * rec;
+  if (dlen64 > static_cast<qint64>(0xFFFFFF) || dlen64 < -static_cast<qint64>(0xFFFFFF)) {
+    if (err) *err = "size field delta overflow";
+    return false;
+  }
+  const qint32 dlen = static_cast<qint32>(dlen64);
+  for (int o : {bsof - 0x10, bsof - 0x04}) {
+    if (o < 4 || o + 4 > result.size()) continue;
+    const quint32 v = be32(result, o);
+    const qint64 nv64 = static_cast<qint64>(v & 0x00FFFFFFu) + dlen;
+    if (nv64 < 0 || nv64 > 0xFFFFFF) {
+      if (err) *err = "3-byte size field underflow";
+      return false;
+    }
+    putBE32(result, o, (v & 0xFF000000u) | static_cast<quint32>(nv64));
+  }
+  *out = std::move(result);
+  *added = fn;
+  return true;
+}
+
 int mergeTable(const QString& path, const QString& fragPath, const QString& outPath,
                QString* err, int suffixField = -1)
 {
@@ -272,102 +450,19 @@ int mergeTable(const QString& path, const QString& fragPath, const QString& outP
   }
   const auto it = specs().find(QFileInfo(path).fileName());
   if (it == specs().end()) { *err = "no spec: " + QFileInfo(path).fileName(); return -1; }
-  const TableSpec& spec = it->second;
-
-  int bver = 0, bn = 0, fver = 0, fn = 0;
-  const int bsof = locateSof(base, &bver, &bn);
-  const int fsof = locateSof(frag, &fver, &fn);
-  if (bsof < 0 || fsof < 0) { *err = "locate failed: " + QFileInfo(path).fileName(); return -1; }
-
-  const int rec = spec.rec;
-  const int bEntries = bsof + 0x10;
-  const int fEntries = fsof + 0x10;
-  const qint64 bPool64 = static_cast<qint64>(bEntries) + static_cast<qint64>(bn) * rec;
-  if (bPool64 >= base.size() || bPool64 < 0) {
-    *err = "pool OOB: " + QFileInfo(path).fileName(); return -1;
-  }
-  const int bPool = static_cast<int>(bPool64);
-
-  std::vector<int> sfields;
-  if (spec.fieldsKnown) {
-    sfields = spec.strFields;
-  } else {
-    sfields = detectStringFields(base, bsof, bn, rec);
-  }
-
-  const int delta = fn * rec;
-  QByteArray entries = base.mid(bEntries, bPool - bEntries);
-  // 基表所有字符串指针平移 delta
-  for (int i = 0; i < bn; ++i) {
-    for (int fo : sfields) {
-      const int p = i * rec + fo;
-      if (p + 4 > entries.size()) continue;
-      const quint32 off = le32(entries, p);
-      if (off && off < 0x01000000) putLE32(entries, p, off + static_cast<quint32>(delta));
-    }
-  }
-
-  // 池字节（排除尾部 20 字节）
-  const int tailLen = spec.hasPool ? TAIL : 0;
-  const int poolEnd = base.size() - tailLen;
-  if (poolEnd < bPool) { *err = "pool end bad: " + QFileInfo(path).fileName(); return -1; }
-  const QByteArray poolBytes = base.mid(bPool, poolEnd - bPool);
-
-  // 碎片记录 + 新字符串
-  QByteArray fragEntries = frag.mid(fEntries, delta);
-  QByteArray added;
-  for (int i = 0; i < fn; ++i) {
-    const int rb = i * rec;
-    for (int fo : sfields) {
-      const int p = rb + fo;
-      if (p + 4 > fragEntries.size()) continue;
-      const quint32 off = le32(fragEntries, p);
-      if (!off) continue;
-      const int src = fEntries + rb + fo + static_cast<int>(off);
-      const QByteArray s = stringAt(frag, src);
-      if (s.isEmpty()) continue;
-      const int newPos = bPool + delta + poolBytes.size() + added.size();
-      const qint64 rel = static_cast<qint64>(newPos) -
-                         (static_cast<qint64>(bEntries) + static_cast<qint64>(bn + i) * rec + fo);
-      putLE32(fragEntries, p, static_cast<quint32>(rel));
-      added.append(s);
-      // 官方 NSC 管理器给新角色的 CSP/PSP code 加 _000001 后缀
-      if (fo == suffixField) added.append("_000001");
-      added.append('\0');
-    }
-  }
-
   QByteArray out;
-  out.reserve(bEntries + entries.size() + fragEntries.size() + poolBytes.size() +
-              added.size() + tailLen);
-  out.append(base.left(bEntries));
-  out.append(entries);
-  out.append(fragEntries);
-  out.append(poolBytes);
-  out.append(added);
-  if (tailLen) out.append(base.right(tailLen));
-
-  // 更新记录数
-  putLE32(out, bsof + 4, static_cast<quint32>(bn + fn));
-
-  // 更新头部长度字段
-  // 与 param2.py 一致：size 字段里的 pool_len 是「原池长度」，不含新增串。
-  // 早期错加 added.size() 导致两个大尺寸字段没被 bump → 游戏按旧长度读新表 → 卡加载。
-  const int poolLen = poolBytes.size();
-  const QSet<quint32> targets = sizeTargets(base, bn, rec, spec.hasPool ? poolLen : 0);
-  const int d = delta + added.size();
-  for (int o = 0x10; o <= bsof + 8; o += 4) {
-    if (o + 4 > out.size()) break;
-    const quint32 bev = be32(base, o);
-    const quint32 lev = le32(base, o);
-    if (targets.contains(bev)) putBE32(out, o, bev + static_cast<quint32>(d));
-    if (targets.contains(lev) && lev != bev) putLE32(out, o, lev + static_cast<quint32>(d));
-  }
-
+  int added = 0;
+  if (!rebuildTable(base, frag, it->second, suffixField, &out, &added, err)) return -1;
   QFile fo(outPath);
   if (!fo.open(QIODevice::WriteOnly)) { *err = "write failed: " + outPath; return -1; }
   fo.write(out);
-  return fn;
+  return added;
+}
+
+int rebuildTableFile(const QString& basePath, const QString& fragPath,
+                     const QString& outPath, QString* err)
+{
+  return mergeTable(basePath, fragPath, outPath, err, -1);
 }
 
 /// characode 表：追加 4 字节内联码（无版本号字段）
@@ -425,6 +520,48 @@ bool mergeCharacode(const QString& basePath, const QString& code, const QString&
   if (!o.open(QIODevice::WriteOnly)) { *err = "characode write failed"; return false; }
   o.write(out);
   return true;
+}
+
+bool mergeCharacodeFile(const QString& basePath, const QString& code,
+                        const QString& outPath, QString* err)
+{
+  return mergeCharacode(basePath, code, outPath, err);
+}
+
+/// 从选人表找一个空位；page[0,7]、slot[1,24]。
+/// 好产物实证 page 7 / slot 13 是合法落位，旧实现「slot>12 就换页」会
+/// 把新角色推到 page 8（界面无此页）或覆盖原版角色。
+bool nextSelectSlot(const QString& tablePath, int& page, int& slot)
+{
+  QFile f(tablePath);
+  if (!f.open(QIODevice::ReadOnly)) return false;
+  const QByteArray b = f.readAll();
+  int n = 0;
+  const int sof = locateSof(b, nullptr, &n);
+  if (sof < 0) return false;
+  const int ent = sof + RECORDS_REL;
+  if (ent < 0 || static_cast<qint64>(ent) + static_cast<qint64>(n) * REC_SIZE > b.size()) {
+    return false;
+  }
+  QSet<QPair<int, int>> used;
+  int maxPage = 0;
+  for (int i = 0; i < n; ++i) {
+    const int e = ent + i * REC_SIZE;
+    const int pg = static_cast<int>(le32(b, e + PAGE_OFF));
+    const int sl = static_cast<int>(le32(b, e + SLOT_OFF));
+    used.insert(qMakePair(pg, sl));
+    if (pg > maxPage) maxPage = pg;
+  }
+  for (int pg = maxPage; pg <= 7; ++pg) {
+    for (int sl = 1; sl <= MAX_SLOT; ++sl) {
+      if (!used.contains(qMakePair(pg, sl))) {
+        page = pg;
+        slot = sl;
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /// 读表记录数
@@ -862,10 +999,65 @@ static void patchCostumeSlot(const QString& tablePath, const QString& characode,
   f.close();
 }
 
+/// 写 8 字节 .cpk.info（DWORD0=priority、DWORD1=1），写后回读校验。
+bool writeCpkInfo(const QString& cpkPath, int priority, QString* err)
+{
+  if (priority < 0 || priority > 255) {
+    if (err) *err = "cpk.info priority out of range";
+    return false;
+  }
+  const QString infoPath = cpkPath + QStringLiteral(".info");
+  QByteArray bytes(8, '\0');
+  bytes[0] = static_cast<char>(static_cast<uchar>(priority));
+  bytes[4] = '\1';
+  QFile f(infoPath);
+  if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate) || f.write(bytes) != 8) {
+    if (err) *err = "cpk.info write failed: " + infoPath;
+    return false;
+  }
+  f.close();
+  QFile v(infoPath);
+  if (!v.open(QIODevice::ReadOnly) || v.readAll() != bytes) {
+    if (err) *err = "cpk.info readback mismatch: " + infoPath;
+    return false;
+  }
+  return true;
+}
+
+/// 把 staging/base_game 的产物发布到 MO2 overwrite 覆盖层。
+/// CPK 本体只落在 MO2 实例域，游戏物理根零写入。
+bool publishStagingToOverwrite(const QString& basePath,
+                               const QString& stagingRoot, QStringList* errors)
+{
+  const QString srcDir = stagingRoot + QStringLiteral("/base_game");
+  const QString dstDir = basePath + QStringLiteral("/overwrite/moddingapi/mods/base_game");
+  if (!QFileInfo(srcDir).isDir()) return false;
+  QDir().mkpath(dstDir);
+  int published = 0;
+  QDirIterator it(srcDir, QDir::Files, QDirIterator::Subdirectories);
+  while (it.hasNext()) {
+    const QString src = it.next();
+    const QString rel = QDir(srcDir).relativeFilePath(src);
+    const QString dst = dstDir + QStringLiteral("/") + rel;
+    if (QFileInfo::exists(dst) && QFileInfo(dst).size() == QFileInfo(src).size() &&
+        QFileInfo(dst).lastModified() >= QFileInfo(src).lastModified()) {
+      continue;
+    }
+    if (QFile::exists(dst)) QFile::remove(dst);
+    if (!QFile::copy(src, dst)) {
+      if (errors) errors->append("staging publish failed: " + rel);
+      continue;
+    }
+    ++published;
+  }
+  return published >= 0;
+}
+
 Result compile(const QString& basePath, const QString& profile,
-               const QString& gameRoot, const QString& backupRoot)
+               const QString& stagingRoot, const QString& backupRoot)
 {
   Result r;
+  r.stagingPath = stagingRoot;
   // 工作目录（先建，用于释放内嵌资源）
   const QString work = backupRoot + QStringLiteral("/nsc_compile");
   QDir().mkpath(work);
@@ -1090,26 +1282,32 @@ Result compile(const QString& basePath, const QString& profile,
           if (sof >= 0) {
             const int ent = sof + 0x10;
             QSet<QPair<int, int>> used;
-            int page = 0;
             for (int i = 0; i < before; ++i) {
-              const int e = ent + i * 0x140;
-              const int pg = static_cast<int>(le32(b, e + 0x08));
-              const int sl = static_cast<int>(le32(b, e + 0x0C));
+              const int e = ent + i * REC_SIZE;
+              const int pg = static_cast<int>(le32(b, e + PAGE_OFF));
+              const int sl = static_cast<int>(le32(b, e + SLOT_OFF));
               used.insert(qMakePair(pg, sl));
-              if (pg > page) page = pg;
             }
-            // 每页最多 12 槽（官方选人界面）。slot 越界必须换页，
-            // 否则新忍者挤进最后一页的 slot 13+ -> 选人后卡死 / 覆盖原版角色。
-            int slot = 1;
-            while (used.contains(qMakePair(page, slot))) {
-              ++slot;
-              if (slot > 12) { ++page; slot = 1; }
+            // 好产物实证 page 7 / slot 13 是合法落位；旧「slot<=12 就换页」
+            // 假设与官方选人表冲突，会把新角色推到界面不存在的 page 8。
+            int page = 0, slot = 1;
+            const bool haveSlot = nextSelectSlot(cur[t], page, slot);
+            if (!haveSlot) {
+              // 兜底仍按已用集合算（不应发生：官方表每页 <=24）。
+              page = 0;
+              for (int i = 0; i < before; ++i) {
+                const int e = ent + i * REC_SIZE;
+                const int pg = static_cast<int>(le32(b, e + PAGE_OFF));
+                if (pg > page) page = pg;
+              }
+              slot = 1;
+              while (used.contains(qMakePair(page, slot)) && slot <= MAX_SLOT) ++slot;
             }
             for (int i = before; i < after; ++i) {
-              const int e = ent + i * 0x140;
-              putLE32(b, e + 0x08, static_cast<quint32>(page));
-              putLE32(b, e + 0x0C, static_cast<quint32>(slot));
-              putLE32(b, e + 0x10, static_cast<quint32>(i - before));
+              const int e = ent + i * REC_SIZE;
+              putLE32(b, e + PAGE_OFF, static_cast<quint32>(page));
+              putLE32(b, e + SLOT_OFF, static_cast<quint32>(slot + i - before));
+              putLE32(b, e + COSTUME_OFF, static_cast<quint32>(i - before));
             }
             QFile o(dst);
             if (o.open(QIODevice::WriteOnly)) o.write(b);
@@ -1300,58 +1498,65 @@ Result compile(const QString& basePath, const QString& profile,
     }
   }
   r.assetsScattered = assetFiles;
+  // 所有产物只写 MO2 实例域的 staging，绝不写游戏物理根。
+  const QString api = stagingRoot + QStringLiteral("/base_game");
+  QDir().mkpath(api);
   if (assetFiles > 0) {
     const QString assetCpk = work + QStringLiteral("/data_win32_modmanager.cpk");
     QString packErr2;
     if (packCpk(yac, assetStage, assetCpk, &packErr2)) {
-      const QString apiDir = gameRoot + QStringLiteral("/moddingapi/mods/base_game");
-      QDir().mkpath(apiDir);
-      QFile::remove(apiDir + QStringLiteral("/data_win32_modmanager.cpk"));
-      QFile::copy(assetCpk, apiDir + QStringLiteral("/data_win32_modmanager.cpk"));
-      QFile inf(apiDir + QStringLiteral("/data_win32_modmanager.cpk.info"));
-      if (inf.open(QIODevice::WriteOnly)) {
-        const uchar d[8] = {0x21, 0, 0, 0, 1, 0, 0, 0};
-        inf.write(reinterpret_cast<const char*>(d), 8);
-      }
+      const QString dst = api + QStringLiteral("/data_win32_modmanager.cpk");
+      QFile::remove(dst);
+      QFile::copy(assetCpk, dst);
+      QString ie;
+      if (!writeCpkInfo(dst, 33, &ie)) r.errors.append(ie);
     } else {
       r.errors.append("asset CPK pack failed: " + packErr2);
     }
   }
 
-  // 安装 API 表（官方 InstallModdingAPI）
-  installApiParams(gameRoot, basePath);
-
-  // 部署 CPK + info 到 moddingapi（用户的约束：CPK 只能在这里或资产包里）
-  const QString api = gameRoot + QStringLiteral("/moddingapi/mods/base_game");
-  QDir().mkpath(api);
-  if (QFileInfo::exists(api + QStringLiteral("/param_files.cpk")))
-    QFile::remove(api + QStringLiteral("/param_files.cpk"));
-  QFile::copy(cpk, api + QStringLiteral("/param_files.cpk"));
-  QFile info(api + QStringLiteral("/param_files.cpk.info"));
-  if (info.open(QIODevice::WriteOnly)) {
-    const uchar d[8] = {0x22, 0, 0, 0, 1, 0, 0, 0};
-    info.write(reinterpret_cast<const char*>(d), 8);
-  }
-  // 官方固定 CPK（resources_modmanager / cpk_assets）：内容与模组无关，
-  // 由官方管理器编译产物提供模板，幂等复制到游戏根。
+  // 游戏根 moddingapi/param/NSC 是只读基线：存在就不碰；缺失只报错不越界写。
   {
-    const QString tpl = basePath + QStringLiteral("/mod-tools/official_output");
-    const struct { const char* name; uchar prio; } fixed[] = {
-        {"resources_modmanager.cpk", 0x1F},
-        {"cpk_assets.cpk", 0x20},
+    const QString baseParam = QFileInfo(basePath).absolutePath() +
+                              QStringLiteral("/moddingapi/param/NSC");
+    if (!QFileInfo(baseParam).isDir()) {
+      r.errors.append("game param/NSC baseline missing; refusing to write game root");
+    }
+  }
+
+  const QString paramDst = api + QStringLiteral("/param_files.cpk");
+  if (QFileInfo::exists(paramDst)) QFile::remove(paramDst);
+  QFile::copy(cpk, paramDst);
+  QString ie;
+  if (!writeCpkInfo(paramDst, 34, &ie)) r.errors.append(ie);
+  r.cpkPath = paramDst;
+
+  // 官方固定 CPK（resources_modmanager / cpk_assets）：内容与模组无关，
+  // 从本地官方产物模板幂等复制到 staging。模板缺失时不伪造空 CPK。
+  {
+    const QStringList tpls = {basePath + QStringLiteral("/mod-tools/official_output"),
+                              backupRoot + QStringLiteral("/cpk_baseline")};
+    const struct { const char* name; int prio; } fixed[] = {
+        {"resources_modmanager.cpk", 31},
+        {"cpk_assets.cpk", 32},
     };
     for (const auto& f : fixed) {
-      const QString src = tpl + QStringLiteral("/") + QString::fromLatin1(f.name);
       const QString dst = api + QStringLiteral("/") + QString::fromLatin1(f.name);
-      if (QFileInfo::exists(src) && (!QFileInfo::exists(dst) ||
-          QFileInfo(src).size() != QFileInfo(dst).size())) {
-        QFile::remove(dst);
-        QFile::copy(src, dst);
+      for (const QString& tpl : tpls) {
+        const QString src = tpl + QStringLiteral("/") + QString::fromLatin1(f.name);
+        if (!QFileInfo(src).isFile()) continue;
+        if (!QFileInfo::exists(dst) || QFileInfo(src).size() != QFileInfo(dst).size()) {
+          QFile::remove(dst);
+          QFile::copy(src, dst);
+        }
+        break;
       }
-      QFile fi(dst + QStringLiteral(".info"));
-      if (fi.open(QIODevice::WriteOnly)) {
-        const uchar d[8] = {f.prio, 0, 0, 0, 1, 0, 0, 0};
-        fi.write(reinterpret_cast<const char*>(d), 8);
+      if (QFileInfo::exists(dst)) {
+        QString e2;
+        if (!writeCpkInfo(dst, f.prio, &e2)) r.errors.append(e2);
+      } else {
+        r.errors.append(QStringLiteral("baseline CPK template missing: ") +
+                        QString::fromLatin1(f.name));
       }
     }
   }

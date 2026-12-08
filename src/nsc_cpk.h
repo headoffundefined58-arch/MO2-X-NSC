@@ -25,6 +25,7 @@ struct Result {
   int tablesStaged = 0;     ///< 打进 CPK 的表数
   int assetsScattered = 0;  ///< 散铺的资源文件数
   QString cpkPath;          ///< 生成的 CPK 路径
+  QString stagingPath;      ///< staging 输出目录（MO2 实例域，非游戏根）
   QStringList errors;       ///< 非致命错误
   bool ok = false;
 };
@@ -33,11 +34,31 @@ struct Result {
  * 执行编译。
  * basePath: MO2 实例根（含 mods/ profiles/，对 NSC 游戏即 <MO2>/NARUTO X BORUTO）
  * profile:  当前 profile 名
- * gameRoot: 游戏物理根（含 data_win32 / moddingapi）
+ * stagingRoot: MO2 实例内的编译输出根（<instance>/_nsc_staging），
+ *              绝不写游戏物理根；产物经 VFS 覆盖层注入。
  * backupRoot: 备份/工作根
  */
 Result compile(const QString& basePath, const QString& profile,
-               const QString& gameRoot, const QString& backupRoot);
+               const QString& stagingRoot, const QString& backupRoot);
+
+/// ConvertToFile 式整表重建（纯函数式：base + frag -> out）。
+/// 供 compile() 与离线 golden test 共用；返回并入的记录数，失败返回 -1。
+int rebuildTableFile(const QString& basePath, const QString& fragPath,
+                     const QString& outPath, QString* err);
+
+/// 追加一个 characode 到 4 字节内联码表（幂等）。成功返回 true。
+bool mergeCharacodeFile(const QString& basePath, const QString& code,
+                        const QString& outPath, QString* err);
+
+/// 从选人表找一个空位；page[0,7]、slot[1,24]。成功返回 true。
+bool nextSelectSlot(const QString& tablePath, int& page, int& slot);
+
+/// 写 8 字节 .cpk.info（DWORD0=priority、DWORD1=1），写后回读校验。
+bool writeCpkInfo(const QString& cpkPath, int priority, QString* err);
+
+/// 把 staging/base_game 的产物发布到 MO2 overwrite 覆盖层（游戏根零写入）。
+bool publishStagingToOverwrite(const QString& basePath,
+                               const QString& stagingRoot, QStringList* errors);
 
 /// 找到官方基表目录（NSC 2.0.1.1 toolchain）。找不到返回空串。
 QString findToolchain(const QString& basePath);
