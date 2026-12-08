@@ -459,8 +459,8 @@ int mergeTable(const QString& path, const QString& fragPath, const QString& outP
   return added;
 }
 
-int rebuildTableFile(const QString& basePath, const QString& fragPath,
-                     const QString& outPath, QString* err)
+int rebuildTableFileImpl(const QString& basePath, const QString& fragPath,
+                         const QString& outPath, QString* err)
 {
   return mergeTable(basePath, fragPath, outPath, err, -1);
 }
@@ -522,8 +522,8 @@ bool mergeCharacode(const QString& basePath, const QString& code, const QString&
   return true;
 }
 
-bool mergeCharacodeFile(const QString& basePath, const QString& code,
-                        const QString& outPath, QString* err)
+bool mergeCharacodeFileImpl(const QString& basePath, const QString& code,
+                            const QString& outPath, QString* err)
 {
   return mergeCharacode(basePath, code, outPath, err);
 }
@@ -531,7 +531,7 @@ bool mergeCharacodeFile(const QString& basePath, const QString& code,
 /// 从选人表找一个空位；page[0,7]、slot[1,24]。
 /// 好产物实证 page 7 / slot 13 是合法落位，旧实现「slot>12 就换页」会
 /// 把新角色推到 page 8（界面无此页）或覆盖原版角色。
-bool nextSelectSlot(const QString& tablePath, int& page, int& slot)
+bool nextSelectSlotImpl(const QString& tablePath, int& page, int& slot)
 {
   QFile f(tablePath);
   if (!f.open(QIODevice::ReadOnly)) return false;
@@ -825,6 +825,23 @@ int scatterAssets(const QString& modDir, const QString& data32,
 }
 
 }  // namespace
+
+bool nextSelectSlot(const QString& tablePath, int& page, int& slot)
+{
+  return nextSelectSlotImpl(tablePath, page, slot);
+}
+
+int rebuildTableFile(const QString& basePath, const QString& fragPath,
+                     const QString& outPath, QString* err)
+{
+  return rebuildTableFileImpl(basePath, fragPath, outPath, err);
+}
+
+bool mergeCharacodeFile(const QString& basePath, const QString& code,
+                        const QString& outPath, QString* err)
+{
+  return mergeCharacodeFileImpl(basePath, code, outPath, err);
+}
 
 /// 把 Qt 资源里的文件释放到磁盘（幂等，已存在且大小相同则跳过）。
 /// 返回释放后的文件路径；失败返回空。
