@@ -26,7 +26,9 @@ env:
 
 jobs:
   build:
-    runs-on: windows-latest
+    # 钉 windows-2022：windows-latest 已从 VS2022(_MSC_VER=1943)漂移到 VS2026(19.5x)，
+    # 会打挂 UIBase v2.5.2 头文件/C++20 基线并使 golden test 结果不可复现。
+    runs-on: windows-2022
     steps:
       - name: Checkout (uibase vendored under uibase/src, no submodule)
         uses: actions/checkout@v4
