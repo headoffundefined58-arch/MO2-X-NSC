@@ -57,7 +57,7 @@ jobs:
       - name: Golden test (offline serialization gate)
         shell: pwsh
         run: |
-          ctest --test-dir build -C RelWithDebInfo --output-on-failure
+          ctest --test-dir build -C RelWithDebInfo --output-on-failure 2>&1 | Tee-Object -FilePath golden-test.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # 构建失败时把编译输出挂到 release 上（Actions 日志要认证才能下载，
@@ -76,6 +76,10 @@ jobs:
           if (Test-Path build.log) {
             Copy-Item build.log deploy-build.log
             gh release upload $tag deploy-build.log --clobber
+          }
+          if (Test-Path golden-test.log) {
+            Copy-Item golden-test.log deploy-golden-test.log
+            gh release upload $tag deploy-golden-test.log --clobber
           }
 
       - name: Stage artifact (flat layout)

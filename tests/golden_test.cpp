@@ -84,8 +84,9 @@ bool checkRebuild(const QString& dir, const QString& tmp)
     for (int i = 0; i < qMin(a.size(), b.size()); ++i) {
       if (a[i] != b[i]) { first = i; break; }
     }
-    std::fprintf(stderr, "FAIL 1c byte mismatch: out=%d gold=%d first=%d\n",
-                 a.size(), b.size(), first);
+    std::fprintf(stderr, "FAIL 1c byte mismatch: out=%lld gold=%lld first=%d\n",
+                 static_cast<long long>(a.size()),
+                 static_cast<long long>(b.size()), first);
     return false;
   }
   std::printf("PASS 1  rebuild bytes == official golden (normalized)\n");
