@@ -238,6 +238,17 @@ QByteArray stringAt(const QByteArray& b, int pos)
   return s;
 }
 
+/// characode 统一键：8 字节记录截到第一个 NUL 再去空白。
+/// 官方按完整码比较（8tnr_lx 是 7 字符 + NUL）；旧代码 left(4)/mid(...,4)
+/// 会把 8tnr_lx 当成 8tnr，导致 DLC 角色被误判为「基表已有」而不追加。
+QByteArray normalizedCode(const QByteArray& raw)
+{
+  QByteArray k = raw.left(8);
+  const int z = k.indexOf('\0');
+  if (z >= 0) k.truncate(z);
+  return k.trimmed();
+}
+
 /// 探测字符串指针字段（条目多，统计可靠）
 std::vector<int> detectStringFields(const QByteArray& raw, int sof, int count, int rec)
 {
@@ -641,9 +652,26 @@ bool mergeCharacodeFileImpl(const QString& basePath, const QString& code,
   return mergeCharacode(basePath, code, outPath, err);
 }
 
-/// 从选人表找一个空位；page[0,7]、slot[1,24]。
-/// 好产物实证 page 7 / slot 13 是合法落位，旧实现「slot>12 就换页」会
-/// 把新角色推到 page 8（界面无此页）或覆盖原版角色。
+/// 官方 CharacterSelectParamViewModel.FreeSlotOnPage 语义：
+/// 只有 CostumeIndex==0 的记录占一个选人格；同角色的服装记录
+/// CostumeIndex=1..n 与主角共享 page/slot。基表实测 355 条记录里
+/// 164 条 costume0、191 条服装，page 0..7、slot 1..24。
+/// 旧实现数所有记录且按 1..24 分配 slot+i，导致 3 个形态占 3 个格子。
+bool findFreeSelectSlot(const QSet<QPair<int, int>>& used, int& page, int& slot)
+{
+  for (int pg = 0; pg <= 7; ++pg) {
+    for (int sl = 1; sl <= MAX_SLOT; ++sl) {
+      if (!used.contains(qMakePair(pg, sl))) {
+        page = pg;
+        slot = sl;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/// 从选人表找一个空位；page[0,7]、slot[1,24]，只数 CostumeIndex==0。
 bool nextSelectSlotImpl(const QString& tablePath, int& page, int& slot)
 {
   QFile f(tablePath);
@@ -657,24 +685,69 @@ bool nextSelectSlotImpl(const QString& tablePath, int& page, int& slot)
     return false;
   }
   QSet<QPair<int, int>> used;
-  int maxPage = 0;
   for (int i = 0; i < n; ++i) {
     const int e = ent + i * REC_SIZE;
-    const int pg = static_cast<int>(le32(b, e + PAGE_OFF));
-    const int sl = static_cast<int>(le32(b, e + SLOT_OFF));
-    used.insert(qMakePair(pg, sl));
-    if (pg > maxPage) maxPage = pg;
+    if (static_cast<int>(le32(b, e + COSTUME_OFF)) != 0) continue;
+    used.insert(qMakePair(static_cast<int>(le32(b, e + PAGE_OFF)),
+                          static_cast<int>(le32(b, e + SLOT_OFF))));
   }
-  for (int pg = maxPage; pg <= 7; ++pg) {
-    for (int sl = 1; sl <= MAX_SLOT; ++sl) {
-      if (!used.contains(qMakePair(pg, sl))) {
-        page = pg;
-        slot = sl;
-        return true;
-      }
-    }
+  return findFreeSelectSlot(used, page, slot);
+}
+
+/// 读记录里某个相对指针指向的短字符串（CSP_code 等）。
+QByteArray recordString(const QByteArray& b, int recordAddr, int fieldOff, int recordSize)
+{
+  if (fieldOff < 0 || fieldOff + 4 > recordSize) return QByteArray();
+  const quint32 off = le32(b, recordAddr + fieldOff);
+  if (!off) return QByteArray();
+  const qint64 at = static_cast<qint64>(recordAddr) + fieldOff + off;
+  if (at < 0 || at >= b.size()) return QByteArray();
+  return stringAt(b, static_cast<int>(at));
+}
+
+/// 官方 TitleViewModel：服装模组的 player_icon.CostumeID = costume_index。
+/// 只改本次从碎片并入的那几条记录，不动基表原有图标。
+void patchIconCostumeId(const QString& tablePath, int first, int last, int costumeIndex,
+                        QStringList* errors)
+{
+  if (first < 0 || last <= first || costumeIndex < 0) return;
+  QFile f(tablePath);
+  if (!f.open(QIODevice::ReadWrite)) {
+    if (errors) errors->append(QStringLiteral("player_icon open failed: ") + tablePath);
+    return;
   }
-  return false;
+  QByteArray d = f.readAll();
+  int n = 0;
+  const int sof = locateSof(d, nullptr, &n);
+  if (sof < 0 || last > n) {
+    f.close();
+    if (errors) errors->append(QStringLiteral("player_icon count OOB"));
+    return;
+  }
+  const int ent = sof + RECORDS_REL;
+  constexpr int ICON_REC = 0x28;
+  constexpr int COSTUME_ID_OFF = 0x04;
+  for (int i = first; i < last; ++i) {
+    const int e = ent + i * ICON_REC;
+    if (e + ICON_REC > d.size()) break;
+    putLE32(d, e + COSTUME_ID_OFF, static_cast<quint32>(costumeIndex));
+  }
+  f.seek(0);
+  f.write(d);
+  f.close();
+}
+
+/// 碎片 characterSelectParam 第一条记录的 CostumeIndex；不存在返回 -1。
+int fragCostumeIndex(const QString& fragRoot)
+{
+  const QString p = fragRoot + QStringLiteral("/ui/max/select/characterSelectParam.xfbin");
+  QFile f(p);
+  if (!f.open(QIODevice::ReadOnly)) return -1;
+  const QByteArray b = f.readAll();
+  int n = 0;
+  const int sof = locateSof(b, nullptr, &n);
+  if (sof < 0 || n <= 0) return -1;
+  return static_cast<int>(le32(b, sof + RECORDS_REL + COSTUME_OFF));
 }
 
 /// 读表记录数
@@ -743,7 +816,10 @@ CodeInfo fragCodeInfo(const QString& fragRoot, const QString& baseCharacode,
         const int n = static_cast<int>(le32(bc, sof + 4));
         bool found = false;
         for (int i = 0; i < n; ++i) {
-          if (bc.mid(sof + 8 + i * 8, 4).trimmed() == raw.left(4)) { found = true; break; }
+          if (normalizedCode(bc.mid(sof + 8 + i * 8, 8)) == normalizedCode(raw)) {
+            found = true;
+            break;
+          }
         }
         if (!found) {
           info.code = parentName;
@@ -764,12 +840,13 @@ CodeInfo fragCodeInfo(const QString& fragRoot, const QString& baseCharacode,
     const int sof = 0x34 + h;
     const int n = static_cast<int>(le32(b, sof + 4));
     QSet<QByteArray> baseCodes;
-    for (int i = 0; i < n; ++i) baseCodes.insert(b.mid(sof + 8 + i * 8, 4));
+    for (int i = 0; i < n; ++i)
+      baseCodes.insert(normalizedCode(b.mid(sof + 8 + i * 8, 8)));
     const int h2 = static_cast<int>(be32(q, 0x10));
     const int sof2 = 0x34 + h2;
     const int n2 = static_cast<int>(le32(q, sof2 + 4));
     for (int i = 0; i < n2; ++i) {
-      const QByteArray raw = q.mid(sof2 + 8 + i * 8, 4);
+      const QByteArray raw = normalizedCode(q.mid(sof2 + 8 + i * 8, 8));
       if (baseCodes.contains(raw)) continue;
       bool printable = true;
       for (char c : raw) {
@@ -1159,7 +1236,7 @@ static bool mergeDuelPlayerParam(const QString& basePath, const QString& fragPat
 ///   awake[c] 在 ptr+168+8*c
 static void patchCostumeSlot(const QString& tablePath, const QString& characode,
                              const QString& baseModel, const QString& awakeModel,
-                             QStringList* errors)
+                             QStringList* errors, int* costumeIndex = nullptr)
 {
   QFile f(tablePath);
   if (!f.open(QIODevice::ReadWrite)) return;
@@ -1193,6 +1270,7 @@ static void patchCostumeSlot(const QString& tablePath, const QString& characode,
           const QByteArray nm = baseModel.toLatin1().left(7);
           std::memcpy(v.data(), nm.constData(), nm.size());
           std::memcpy(d.data() + off, v.constData(), 8);
+          if (costumeIndex) *costumeIndex = c;
           break;
         }
       }
@@ -1206,6 +1284,7 @@ static void patchCostumeSlot(const QString& tablePath, const QString& characode,
           const QByteArray nm = awakeModel.toLatin1().left(7);
           std::memcpy(v.data(), nm.constData(), nm.size());
           std::memcpy(d.data() + off, v.constData(), 8);
+          if (costumeIndex && *costumeIndex < 0) *costumeIndex = c;
           break;
         }
       }
@@ -1345,6 +1424,12 @@ Result compile(const QString& basePath, const QString& profile,
   }
   int nextId = baseCharCount + 1;
   int seq = 0;
+  // player_icon 的本次合并区间：服装模组要按官方语义写 CostumeID(+0x04)，
+  // 只改本次并入的记录，不动基表已有图标。
+  const QString iconKey = QStringLiteral("player_icon.xfbin");
+  int iconBefore = tableCount(cur.count(iconKey) ? cur[iconKey]
+                                                 : (tc + QStringLiteral("/") + iconKey));
+  int iconAfter = iconBefore;
 
   for (const AddMod& m : addMods) {
     // ADD 型按序分配新索引；原版加服装用碎片自带的现有 CID
@@ -1517,30 +1602,47 @@ Result compile(const QString& basePath, const QString& profile,
             QSet<QPair<int, int>> used;
             for (int i = 0; i < before; ++i) {
               const int e = ent + i * REC_SIZE;
-              const int pg = static_cast<int>(le32(b, e + PAGE_OFF));
-              const int sl = static_cast<int>(le32(b, e + SLOT_OFF));
-              used.insert(qMakePair(pg, sl));
+              if (static_cast<int>(le32(b, e + COSTUME_OFF)) != 0) continue;
+              used.insert(qMakePair(static_cast<int>(le32(b, e + PAGE_OFF)),
+                                    static_cast<int>(le32(b, e + SLOT_OFF))));
             }
-            // 好产物实证 page 7 / slot 13 是合法落位；旧「slot<=12 就换页」
-            // 假设与官方选人表冲突，会把新角色推到界面不存在的 page 8。
-            int page = 0, slot = 1;
-            const bool haveSlot = nextSelectSlot(cur[t], page, slot);
-            if (!haveSlot) {
-              // 兜底仍按已用集合算（不应发生：官方表每页 <=24）。
-              page = 0;
-              for (int i = 0; i < before; ++i) {
-                const int e = ent + i * REC_SIZE;
-                const int pg = static_cast<int>(le32(b, e + PAGE_OFF));
-                if (pg > page) page = pg;
-              }
-              slot = 1;
-              while (used.contains(qMakePair(page, slot)) && slot <= MAX_SLOT) ++slot;
-            }
+            // 官方 CSP 合并：同一角色的多个形态共享 page/slot，
+            // CostumeIndex 从 0 递增；基表好产物 page7/slot13 的
+            // 9nrq00/hnrq00/cnrq00 就是 0/1/2。按 CSP_code(+0x00 字符串) 分组。
+            std::map<QByteArray, int> groupOfCode;
+            std::vector<int> groups;
             for (int i = before; i < after; ++i) {
               const int e = ent + i * REC_SIZE;
-              putLE32(b, e + PAGE_OFF, static_cast<quint32>(page));
-              putLE32(b, e + SLOT_OFF, static_cast<quint32>(slot + i - before));
-              putLE32(b, e + COSTUME_OFF, static_cast<quint32>(i - before));
+              const QByteArray code = recordString(b, e, 0x00, REC_SIZE);
+              const auto it = groupOfCode.find(code);
+              if (it == groupOfCode.end()) {
+                const int gid = static_cast<int>(groupOfCode.size());
+                groupOfCode.emplace(code, gid);
+                groups.push_back(gid);
+              } else {
+                groups.push_back(it->second);
+              }
+            }
+            std::vector<QPair<int, int>> groupSlot(groupOfCode.size());
+            std::vector<int> nextCostume(groupOfCode.size(), 0);
+            for (size_t g = 0; g < groupSlot.size(); ++g) {
+              int page = 0, slot = 0;
+              if (!findFreeSelectSlot(used, page, slot)) {
+                // 理论上不会发生：基表每页最多 24 个 costume0 槽位。
+                page = 7;
+                slot = qMax(1, MAX_SLOT - static_cast<int>(groupSlot.size()) +
+                                   static_cast<int>(g));
+              }
+              groupSlot[g] = qMakePair(page, slot);
+              used.insert(groupSlot[g]);
+            }
+            for (int i = before; i < after; ++i) {
+              const int g = groups.empty() ? 0 : groups[static_cast<size_t>(i - before)];
+              const int e = ent + i * REC_SIZE;
+              putLE32(b, e + PAGE_OFF, static_cast<quint32>(groupSlot[g].first));
+              putLE32(b, e + SLOT_OFF, static_cast<quint32>(groupSlot[g].second));
+              putLE32(b, e + COSTUME_OFF,
+                      static_cast<quint32>(nextCostume[static_cast<size_t>(g)]++));
             }
             QFile o(dst);
             if (o.open(QIODevice::WriteOnly)) o.write(b);
@@ -1574,6 +1676,7 @@ Result compile(const QString& basePath, const QString& profile,
           ? mergeTable(cur[t], fp, dst, &err, -1, true, 0x00, cid)
           : mergeTable(cur[t], fp, dst, &err);
       if (added < 0) { r.errors.append(m.name + " " + t + ": " + err); continue; }
+      if (t == iconKey) iconAfter = tableCount(dst);
       if (needsCharField(t)) {
         QByteArray b;
         { QFile f(dst); f.open(QIODevice::ReadOnly); b = f.readAll(); }
@@ -1646,7 +1749,8 @@ Result compile(const QString& basePath, const QString& profile,
     }
 
     // Costume Mod（Models/ 型）：官方 NSC 管理器会改 duelPlayerParam 的服装槽，
-    // 把 model_config.ini 的 BaseModel/AwakeModel 写进角色第一个空槽。
+    // 把 model_config.ini 的 BaseModel/AwakeModel 写进角色第一个空槽，
+    // 同时把 player_icon.CostumeID 设成该服装的 CostumeIndex。
     if (m.frag.contains(QStringLiteral("/Models/"))) {
       QString cfg;
       QDirIterator ci(m.dir, QStringList{QStringLiteral("model_config.ini")},
@@ -1658,23 +1762,31 @@ Result compile(const QString& basePath, const QString& profile,
         const QString bm = ini.value(QStringLiteral("ModManager/BaseModel")).toString();
         const QString am = ini.value(QStringLiteral("ModManager/AwakeModel")).toString();
         if (!cc.isEmpty() && !bm.isEmpty()) {
-          // 必须 patch 合并后的表（cur），不是基表 tc —— 否则 stage 用 cur 覆盖，patch 丢失。
+          // 必须先复制再 patch：无论 cur 是否已指向 rosterWork，都绝不原地改
+          // toolchain 基表（那样会污染下一次编译的基线）。
           const QString dpKey = QStringLiteral("duelPlayerParam.xfbin");
-          QString dpTarget = cur.count(dpKey) ? cur[dpKey] : (tc + QStringLiteral("/") + dpKey);
-          if (dpTarget != tc + QStringLiteral("/") + dpKey) {
-            QString dpPatched = rosterWork + QStringLiteral("/dp_patched_") +
-                                QString::number(seq, 10) + QStringLiteral(".xfbin");
-            QFile::remove(dpPatched);
-            if (QFile::copy(dpTarget, dpPatched)) {
-              patchCostumeSlot(dpPatched, cc, bm, am, &r.errors);
-              cur[dpKey] = dpPatched;
-            }
-          } else {
-            patchCostumeSlot(dpTarget, cc, bm, am, &r.errors);
+          const QString dpTarget = cur.count(dpKey) ? cur[dpKey]
+                                                    : (tc + QStringLiteral("/") + dpKey);
+          const QString dpPatched = rosterWork + QStringLiteral("/dp_patched_") +
+                                    QString::number(seq, 10) + QStringLiteral(".xfbin");
+          QFile::remove(dpPatched);
+          int usedSlot = -1;
+          if (QFile::copy(dpTarget, dpPatched)) {
+            patchCostumeSlot(dpPatched, cc, bm, am, &r.errors, &usedSlot);
+            cur[dpKey] = dpPatched;
+          }
+          // 官方 TitleViewModel：图标的 CostumeID = CSP 的 CostumeIndex。
+          // 碎片没带 CSP 时退回 duelPlayerParam 刚写入的空槽下标。
+          const int fragIdx = fragCostumeIndex(m.frag);
+          const int iconCostume = fragIdx >= 0 ? fragIdx : usedSlot;
+          if (cur.count(iconKey) && QFileInfo::exists(cur[iconKey])) {
+            patchIconCostumeId(cur[iconKey], iconBefore, iconAfter, iconCostume,
+                               &r.errors);
           }
         }
       }
     }
+    iconBefore = iconAfter;
   }
 
   // 组装 stage：只放 9 张官方覆盖表（与 NSC 官方 CPK 结构一致）。

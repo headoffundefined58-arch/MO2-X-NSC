@@ -28,7 +28,6 @@
 #include "nsc_layout.h"
 #include "nsc_prepare.h"
 #include "nsc_payload.h"
-#include "nsc_merge.h"
 #include "nsc_meta.h"
 #include "nsc_cpk.h"
 #include "versioninfo.h"
@@ -51,6 +50,13 @@ const QStringList kInnerModExtensions = {
 bool suffixIn(const QString& fileName, const QStringList& suffixes)
 {
   return suffixes.contains(QFileInfo(fileName).suffix().toLower());
+}
+
+// 日志固定在 MO2 根目录（插件 DLL 所在 exe 目录），不再写死 E: 盘。
+QString beforeRunLogPath()
+{
+  return QCoreApplication::applicationDirPath() +
+         QStringLiteral("/nsc_before_run.log");
 }
 
 bool looksLikeNscLayout(const QString& dir)
@@ -104,8 +110,9 @@ bool outerArchiveContainsNsc(const QString& archivePath)
 // 用它判定模组角色码是「新增 add」还是「对上原版」。
 bool loadVanillaCodes(QSet<QString>& out)
 {
-  const QString p = QStringLiteral(
-      "E:/MO2（2.5.2）/mod-tools/offline/game_compact_base/characode.bin.xfbin");
+  // 相对 MO2 根（QCoreApplication::applicationDirPath() = MO2.exe 所在目录）。
+  const QString p = QCoreApplication::applicationDirPath() +
+                    QStringLiteral("/mod-tools/offline/game_compact_base/characode.bin.xfbin");
   QFile f(p);
   if (!f.open(QIODevice::ReadOnly)) {
     return false;
@@ -122,16 +129,22 @@ bool loadVanillaCodes(QSet<QString>& out)
   if (sof + 8 > d.size()) {
     return false;
   }
-  const int n = static_cast<int>(be32(sof + 4));
+  auto le32 = [&](int o) -> quint32 {
+    return quint32(uchar(d[o])) | (quint32(uchar(d[o + 1])) << 8) |
+           (quint32(uchar(d[o + 2])) << 16) | (quint32(uchar(d[o + 3])) << 24);
+  };
+  // characode 的 count 是 LE32（不是 BE32），旧代码用 be32 读到错值。
+  const int n = static_cast<int>(le32(sof + 4));
   for (int i = 0; i < n; ++i) {
     const int q = sof + 8 + i * 8;
-    if (q + 4 > d.size()) {
+    if (q + 8 > d.size()) {
       break;
     }
-    QByteArray code = d.mid(q, 4);
-    while (!code.isEmpty() && code.endsWith('\0')) {
-      code.chop(1);
-    }
+    // 完整 8 字节记录：7 字符 DLC 码（如 8tnr_lx）不能被截成 4 字节。
+    QByteArray code = d.mid(q, 8);
+    const int z = code.indexOf('\0');
+    if (z >= 0) code.truncate(z);
+    code = code.trimmed();
     if (!code.isEmpty()) {
       out.insert(QString::fromLatin1(code));
     }
@@ -236,8 +249,8 @@ void NscInstaller::logLine(const QString& message)
   const QString line = QDateTime::currentDateTime().toString(
       QStringLiteral("HH:mm:ss.zzz")) + QStringLiteral(" ") + message;
   qDebug() << "[NscInstaller]" << message;
-  // v3.9.4 诊断：绝对路径，不依赖 applicationDirPath（插件里可能不是 MO2 根目录）。
-  const QString logPath = QStringLiteral("E:/MO2（2.5.2）/nsc_before_run.log");
+  // 日志落在 MO2 根目录，路径基准随 MO2 安装位置变化，不写死盘符。
+  const QString logPath = beforeRunLogPath();
   QFile f(logPath);
   if (f.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
     QTextStream ts(&f);
@@ -270,7 +283,7 @@ QString NscInstaller::description() const
 
 MOBase::VersionInfo NscInstaller::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("4.5.0"));
+  return MOBase::VersionInfo(QStringLiteral("4.5.1"));
 }
 
 QList<MOBase::PluginSetting> NscInstaller::settings() const
@@ -568,7 +581,7 @@ void NscInstaller::runCompileBeforeRun()
   const QString backup = layoutBackupRoot();
   // 诊断日志：每次启动先清空，只记录本次卡死点。
   {
-    const QString logPath = QStringLiteral("E:/MO2（2.5.2）/nsc_before_run.log");
+    const QString logPath = beforeRunLogPath();
     QFile::remove(logPath);
   }
   logLine(QStringLiteral("before-run: start (profile=%1, game=%2)").arg(profile, game));
@@ -685,36 +698,10 @@ void NscInstaller::runCompileBeforeRun()
     }
   }
 
-  // ---- 原生步骤 3：修复全局参数表 ----
-  // NSC 社区 mod 把编译器工作区原样打包，Characters/<id>/data 与 Models/<id>/data
-  // 下是几百字节的参数表碎片。MO2 的 layout_markers 含 "data"，VFS 会把这些碎片
-  // 铺成游戏的 data/ui/max/select/characterSelectParam.xfbin 等整表，覆盖原版
-  // 几十 KB 的完整表 → 引擎 memcpy 越界 → 选人界面/进场闪退。
-  // 修复：遮蔽工作区 data 目录 + 把碎片合并进完整基底表写到 overwrite。
-  // 全程只在 MO2 实例内部读写，游戏物理根零写入。
-  // v3.9.2: 禁用！fixEnabledMods 会把碎片表写进 MO2 overwrite，
-  // 覆盖 CPK 里已合并好的完整表 -> 引擎读半截表 -> 启动黑屏。
-  // 参数表已全部由 nsc_compile.py 合并进 param_files.cpk，这里不再写 overwrite。
-  nsc::Merge::Result merge;
-  logLine(QStringLiteral("  tables: shadowed=%1 dirs, merged=%2 fragments, "
-                         "records %3 -> %4")
-              .arg(merge.shadowedDirs)
-              .arg(merge.fragmentsMerged)
-              .arg(merge.recordsTotal - merge.recordsAdded)
-              .arg(merge.recordsTotal));
-  logLine(QStringLiteral("  tables: base=%1 (%2 records), candidates=%3, "
-                         "rejected=%4, duplicates=%5")
-              .arg(merge.baseSource)
-              .arg(merge.baseRecords)
-              .arg(merge.fragmentCandidates)
-              .arg(merge.fragmentRejected)
-              .arg(merge.fragmentDuplicates));
-  if (!merge.finalTable.isEmpty()) {
-    logLine(QStringLiteral("  tables: wrote ") + merge.finalTable);
-  }
-  for (const QString& e : merge.errors.mid(0, 8)) {
-    logLine(QStringLiteral("  tables: WARN ") + e);
-  }
+  // ---- 原生步骤 3：全局参数表已由步骤 2.8 内置编译处理 ----
+  // 旧的 nsc_merge.cpp 走「字节追加 + 固定 0x120 偏移 + 8 字节对齐组」
+  // 的错误布局，实测会把半截表写进 overwrite 导致黑屏。该模块已停用，
+  // 所有表统一由 nsc_cpk.cpp 的 ConvertToFile 式整表重建进 param_files.cpk。
 
   // 注意：绝不在游戏物理根建任何目录。MO2 的 VFS 在进程内虚拟出 data_win32，
   // 游戏根保持干净（data / data_dlc 之外的目录一律不创建）。

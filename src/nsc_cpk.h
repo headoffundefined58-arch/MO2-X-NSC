@@ -53,7 +53,8 @@ int probeStringFieldCount(const QString& tablePath);
 bool mergeCharacodeFile(const QString& basePath, const QString& code,
                         const QString& outPath, QString* err);
 
-/// 从选人表找一个空位；page[0,7]、slot[1,24]。成功返回 true。
+/// 从选人表找一个空位；page[0,7]、slot[1,24]，只数 CostumeIndex==0
+/// 的主角记录（同角色其它服装共享同一 slot）。成功返回 true。
 bool nextSelectSlot(const QString& tablePath, int& page, int& slot);
 
 /// 写 8 字节 .cpk.info（DWORD0=priority、DWORD1=1），写后回读校验。
