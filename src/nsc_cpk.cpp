@@ -659,7 +659,11 @@ bool mergeCharacodeFileImpl(const QString& basePath, const QString& code,
 /// 旧实现数所有记录且按 1..24 分配 slot+i，导致 3 个形态占 3 个格子。
 bool findFreeSelectSlot(const QSet<QPair<int, int>>& used, int& page, int& slot)
 {
-  for (int pg = 0; pg <= 7; ++pg) {
+  // 官方把新角色追加到「最后一页」的空位（golden: page7/slot14），
+  // 不是从第 0 页开始捡漏。
+  int firstPage = 0;
+  for (const auto& p : used) firstPage = qMax(firstPage, p.first);
+  for (int pg = firstPage; pg <= 7; ++pg) {
     for (int sl = 1; sl <= MAX_SLOT; ++sl) {
       if (!used.contains(qMakePair(pg, sl))) {
         page = pg;
