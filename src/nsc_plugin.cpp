@@ -270,7 +270,7 @@ QString NscInstaller::description() const
 
 MOBase::VersionInfo NscInstaller::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("4.3.0"));
+  return MOBase::VersionInfo(QStringLiteral("4.4.0"));
 }
 
 QList<MOBase::PluginSetting> NscInstaller::settings() const
@@ -658,11 +658,27 @@ void NscInstaller::runCompileBeforeRun()
       logLine(QStringLiteral("  cpk native WARN: ") + e);
     }
     if (cr.ok) {
+      // 用户要求：ModdingAPI 产物直接放游戏根，不进 MO2 overwrite。
+      // 先清掉历史残留在 overwrite 的 CPK，避免 VFS 覆盖层遮蔽游戏根产物。
+      const QString ov = base + QStringLiteral("/overwrite/moddingapi/mods/base_game");
+      const QStringList cpkNames = {
+          QStringLiteral("param_files.cpk"),
+          QStringLiteral("data_win32_modmanager.cpk"),
+          QStringLiteral("resources_modmanager.cpk"),
+          QStringLiteral("cpk_assets.cpk")};
+      for (const QString& n : cpkNames) {
+        QFile::remove(ov + QStringLiteral("/") + n);
+        QFile::remove(ov + QStringLiteral("/") + n + QStringLiteral(".info"));
+      }
+      logLine(QStringLiteral("  stale CPKs removed from overwrite (game-root deployment)"));
+
       QStringList pubErrors;
+      const QString gameRoot = gameRootPath();
       const bool published =
-          nsc::Cpk::publishStagingToOverwrite(base, staging, &pubErrors);
-      logLine(QStringLiteral("  staging publish: %1 -> overwrite/moddingapi/mods/base_game")
-                  .arg(published ? QStringLiteral("ok") : QStringLiteral("FAILED")));
+          nsc::Cpk::publishStagingToGameRoot(gameRoot, staging, &pubErrors);
+      logLine(QStringLiteral("  staging publish: %1 -> %2/moddingapi/mods/base_game")
+                  .arg(published ? QStringLiteral("ok") : QStringLiteral("FAILED"))
+                  .arg(gameRoot));
       for (const QString& e : pubErrors.mid(0, 8)) {
         logLine(QStringLiteral("  staging publish WARN: ") + e);
       }

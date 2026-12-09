@@ -502,20 +502,26 @@ bool mergeCharacode(const QString& basePath, const QString& code, const QString&
   const int end = e + n * 8;
   if (end > b.size()) { *err = "characode entries OOB"; return false; }
 
-  // 已存在则跳过
+  // 已存在则跳过。characode 每条记录 8 字节，最多 7 字符 + 1 个 NUL。
+  // DLC 角色码可能是 7 字符（如 8tnr_lx），绝不能截成 4 字节 —— 否则引擎
+  // 按 8tnr 找不到建模，选人界面只剩描边。官方就是原样写 7 字符。
   QSet<QByteArray> exist;
-  for (int i = 0; i < n; ++i) exist.insert(b.mid(e + i * 8, 4));
+  for (int i = 0; i < n; ++i) {
+    const QByteArray rec = b.mid(e + i * 8, 8);
+    exist.insert(QByteArray(rec.split('\0').first()));  // 去尾部 NUL 后比较
+  }
   QByteArray key(code.toUtf8());
-  if (key.size() > 4) key = key.left(4);
-  while (key.size() < 4) key.append('\0');
+  if (key.size() > 7) key = key.left(7);   // 8 字节记录留 1 个 NUL
   if (exist.contains(key)) {
     QFile o(outPath);
     if (o.open(QIODevice::WriteOnly)) o.write(b);
     return true;
   }
+  while (key.size() < 8) key.append('\0');
 
   QByteArray out = b;
-  out.insert(end, key + QByteArray(4, '\0'));
+  // 记录就是 8 字节的 key（含尾部 NUL），不能再补 —— 官方 8tnr_lx 就是 8 字节。
+  out.insert(end, key);
   // characode 是纯记录数组：SOF+4 = count，SOF-? 处只有一个 size 字段需要 +8。
   // 旧的 sizeTargets(b,n,8,0) 会误匹配多个字段 -> count 错、size 多加 -> 表损坏。
   putLE32(out, sof + 4, static_cast<quint32>(n + 1));
@@ -950,37 +956,39 @@ static QString releasePacker(const QString& work)
 
 QString findToolchain(const QString& basePath)
 {
-  // 首选当前安装的 NSC 工具链数据（官方管理器 bw_CompileModProcess_NSC 用的就是
-  // Directory.GetCurrentDirectory()/ParamFiles，即 E:\NSC\ParamFiles）。必须用它，
-  // 否则内嵌旧基表/旧 message 与当前游戏版本不匹配。
-  const QString installed = QStringLiteral("E:/NSC/ParamFiles/NSC");
-  if (QFileInfo(installed + QStringLiteral("/characterSelectParam.xfbin")).isFile()) {
-    return installed;
-  }
-  // basePath 是 MO2 实例根（可能含 NARUTO X BORUTO 子目录）
-  const QString candidate = basePath + QStringLiteral("/mod-tools/toolchain") +
-                            QStringLiteral("/nsc_2.0.1.1_ex/net10.0-windows10.0.26100.0") +
-                            QStringLiteral("/ParamFiles/NSC");
-  if (QFileInfo(candidate + QStringLiteral("/characterSelectParam.xfbin")).isFile()) {
-    return candidate;
-  }
-  // 从 <MO2>/NARUTO X BORUTO 回到 MO2 根
+  // 编译工具链自包含在 MO2 管理器根目录：<MO2>/nsc-toolchain/ParamFiles/NSC。
+  // 相对路径基准 = MO2 根，绝不依赖外部 E:\NSC（那份是 Dlcwork2 版本，
+  // characode 只有 4 字节码、message 表与游戏 1.71 的 char_hi 版本不匹配，
+  // 会导致角色模型只剩描边）。
+  // basePath 是 MO2 实例根（<MO2>/NARUTO X BORUTO）；MO2 根 = 它的父目录。
   const QFileInfo bi(basePath);
-  const QString parent = bi.absolutePath();
-  const QString candidate2 = parent + QStringLiteral("/mod-tools/toolchain") +
-                             QStringLiteral("/nsc_2.0.1.1_ex/net10.0-windows10.0.26100.0") +
-                             QStringLiteral("/ParamFiles/NSC");
-  if (QFileInfo(candidate2 + QStringLiteral("/characterSelectParam.xfbin")).isFile()) {
-    return candidate2;
+  const QString mo2Root = bi.absolutePath();
+  const QString selfContained = mo2Root + QStringLiteral("/nsc-toolchain/ParamFiles/NSC");
+  // characode.bin.xfbin 是关键的 char_hi 判据：vanilla 是 2576B、Dlcwork2 是 2584B。
+  const QString cc = selfContained + QStringLiteral("/characode.bin.xfbin");
+  if (QFileInfo::exists(cc) && QFileInfo(cc).size() <= 2580 &&
+      QFileInfo(selfContained + QStringLiteral("/characterSelectParam.xfbin")).isFile()) {
+    return selfContained;
   }
+  // 兼容：basePath 本身直接就是 MO2 根的情况
+  const QString selfContained2 = basePath + QStringLiteral("/nsc-toolchain/ParamFiles/NSC");
+  const QString cc2 = selfContained2 + QStringLiteral("/characode.bin.xfbin");
+  if (QFileInfo::exists(cc2) && QFileInfo(cc2).size() <= 2580 &&
+      QFileInfo(selfContained2 + QStringLiteral("/characterSelectParam.xfbin")).isFile()) {
+    return selfContained2;
+  }
+  // 最后回退：内嵌快照（releaseBaseTables 会在调用处处理，这里返回空）
   return QString();
 }
 
 QString findYacCpkTool(const QString& basePath)
 {
+  const QString mo2Root = QFileInfo(basePath).absolutePath();
   const QStringList roots = {
-      basePath + QStringLiteral("/mod-tools/toolchain"),
-      QFileInfo(basePath).absolutePath() + QStringLiteral("/mod-tools/toolchain")};
+      mo2Root + QStringLiteral("/nsc-toolchain/tools"),          // 自包含工具链（首选）
+      basePath + QStringLiteral("/nsc-toolchain/tools"),
+      mo2Root + QStringLiteral("/mod-tools/toolchain"),
+      basePath + QStringLiteral("/mod-tools/toolchain")};
   for (const QString& root : roots) {
     if (!QFileInfo(root).isDir()) continue;
     QDirIterator it(root, QStringList{QStringLiteral("YACpkTool.exe")},
@@ -1084,14 +1092,14 @@ bool writeCpkInfo(const QString& cpkPath, int priority, QString* err)
   return true;
 }
 
-/// 把 staging/base_game 的产物发布到 MO2 overwrite 覆盖层。
-/// CPK 本体只落在 MO2 实例域，游戏物理根零写入。
-bool publishStagingToOverwrite(const QString& basePath,
-                               const QString& stagingRoot, QStringList* errors)
+/// 把 staging/base_game 的产物发布到游戏根 moddingapi/mods/base_game。
+/// 用户要求：ModdingAPI 产物直接放游戏根，不进 MO2 overwrite 覆盖层。
+bool publishStagingToGameRoot(const QString& gameRoot,
+                              const QString& stagingRoot, QStringList* errors)
 {
   const QString srcDir = stagingRoot + QStringLiteral("/base_game");
-  const QString dstDir = basePath + QStringLiteral("/overwrite/moddingapi/mods/base_game");
-  if (!QFileInfo(srcDir).isDir()) return false;
+  if (gameRoot.isEmpty() || !QFileInfo(srcDir).isDir()) return false;
+  const QString dstDir = gameRoot + QStringLiteral("/moddingapi/mods/base_game");
   QDir().mkpath(dstDir);
   int published = 0;
   QDirIterator it(srcDir, QDir::Files, QDirIterator::Subdirectories);
@@ -1474,14 +1482,13 @@ Result compile(const QString& basePath, const QString& profile,
   // 复制到 stage，一起打进 CPK。
   {
     QString msgSrc = tc + QStringLiteral("/message/WIN64");
-    const QString tcRel = QStringLiteral("/mod-tools/toolchain") +
-        QStringLiteral("/nsc_2.0.1.1_ex/net10.0-windows10.0.26100.0/ParamFiles/NSC/message/WIN64");
+    // 回退同样只认 MO2 根目录下的自包含工具链（相对路径基准 = MO2 根）。
+    const QString tcRel = QStringLiteral("/nsc-toolchain/ParamFiles/NSC/message/WIN64");
+    const QString mo2Root = QFileInfo(basePath).absolutePath();
+    if (!QFileInfo(msgSrc).isDir() &&
+        QFileInfo(mo2Root + tcRel).isDir()) msgSrc = mo2Root + tcRel;
     if (!QFileInfo(msgSrc).isDir() &&
         QFileInfo(basePath + tcRel).isDir()) msgSrc = basePath + tcRel;
-    if (!QFileInfo(msgSrc).isDir() &&
-        QFileInfo(QFileInfo(basePath).absolutePath() + tcRel).isDir()) {
-      msgSrc = QFileInfo(basePath).absolutePath() + tcRel;
-    }
     if (QFileInfo(msgSrc).isDir()) {
       QDirIterator mi(msgSrc, QStringList{QStringLiteral("messageInfo.bin.xfbin")},
                       QDir::Files, QDirIterator::Subdirectories);
@@ -1611,14 +1618,8 @@ Result compile(const QString& basePath, const QString& profile,
     }
   }
 
-  // 游戏根 moddingapi/param/NSC 是只读基线：存在就不碰；缺失只报错不越界写。
-  {
-    const QString baseParam = QFileInfo(basePath).absolutePath() +
-                              QStringLiteral("/moddingapi/param/NSC");
-    if (!QFileInfo(baseParam).isDir()) {
-      r.errors.append("game param/NSC baseline missing; refusing to write game root");
-    }
-  }
+  // 产物先落 staging，随后由 publishStagingToGameRoot 统一发布到游戏根。
+  // 游戏根 moddingapi/param/NSC 基线由部署时一次性恢复，编译链不再触碰它。
 
   const QString paramDst = api + QStringLiteral("/param_files.cpk");
   if (QFileInfo::exists(paramDst)) QFile::remove(paramDst);

@@ -59,9 +59,10 @@ bool nextSelectSlot(const QString& tablePath, int& page, int& slot);
 /// 写 8 字节 .cpk.info（DWORD0=priority、DWORD1=1），写后回读校验。
 bool writeCpkInfo(const QString& cpkPath, int priority, QString* err);
 
-/// 把 staging/base_game 的产物发布到 MO2 overwrite 覆盖层（游戏根零写入）。
-bool publishStagingToOverwrite(const QString& basePath,
-                               const QString& stagingRoot, QStringList* errors);
+/// 把 staging/base_game 的产物发布到游戏根 moddingapi/mods/base_game。
+/// 用户要求：ModdingAPI 产物直接放游戏根，不进 MO2 overwrite 覆盖层。
+bool publishStagingToGameRoot(const QString& gameRoot,
+                              const QString& stagingRoot, QStringList* errors);
 
 /// 找到官方基表目录（NSC 2.0.1.1 toolchain）。找不到返回空串。
 QString findToolchain(const QString& basePath);
