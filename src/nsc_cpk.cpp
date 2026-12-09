@@ -942,6 +942,13 @@ static QString releasePacker(const QString& work)
 
 QString findToolchain(const QString& basePath)
 {
+  // 首选当前安装的 NSC 工具链数据（官方管理器 bw_CompileModProcess_NSC 用的就是
+  // Directory.GetCurrentDirectory()/ParamFiles，即 E:\NSC\ParamFiles）。必须用它，
+  // 否则内嵌旧基表/旧 message 与当前游戏版本不匹配。
+  const QString installed = QStringLiteral("E:/NSC/ParamFiles/NSC");
+  if (QFileInfo(installed + QStringLiteral("/characterSelectParam.xfbin")).isFile()) {
+    return installed;
+  }
   // basePath 是 MO2 实例根（可能含 NARUTO X BORUTO 子目录）
   const QString candidate = basePath + QStringLiteral("/mod-tools/toolchain") +
                             QStringLiteral("/nsc_2.0.1.1_ex/net10.0-windows10.0.26100.0") +
@@ -1107,11 +1114,12 @@ Result compile(const QString& basePath, const QString& profile,
   const QString work = backupRoot + QStringLiteral("/nsc_compile");
   QDir().mkpath(work);
 
-  // 基表：优先用内嵌的官方 353 条表（含全部原版角色）；失败回退 toolchain
-  QString tc = releaseBaseTables(work);
+  // 基表：优先用当前安装的官方 ParamFiles（与官方管理器完全同一份数据）；
+  // 找不到才回退内嵌快照，避免旧 message/基表与当前游戏版本错配。
+  QString tc = findToolchain(basePath);
   if (tc.isEmpty()) {
-    tc = findToolchain(basePath);
-    r.errors.append("embedded base tables unavailable, fell back to toolchain");
+    tc = releaseBaseTables(work);
+    r.errors.append("installed ParamFiles unavailable, fell back to embedded snapshot");
   }
   if (tc.isEmpty()) {
     r.errors.append("no base tables available");
@@ -1499,46 +1507,79 @@ Result compile(const QString& basePath, const QString& profile,
   }
   r.cpkPath = cpk;
 
-  // 资源：按官方 NSC 流程打包进 data_win32_modmanager.cpk（prio 0x21），
-  // 绝不散铺到游戏根 data_win32 —— 用户明确要求那里保持干净（VFS 会异常）。
-  // 源：模组的 Resources/Files/data/* -> CPK 内 data/*
+  // 资源：原生复刻官方 CopyFilesRecursivelyModManager（不再启动任何 NSC 程序）。
+  //   - 源：<mod>/Resources/Files；data.nsc_shadowed 等价于 data
+  //     （NscCompiler 投影阶段会把 data.nsc_shadowed 改名为 data）
+  //   - 只收 .xfbin/.acb/.awb；.xfbin 的完整路径含官方 skipKeywords 就跳过
+  //     —— 上面这些参数表由 param_files.cpk 统一提供，不能散进资源 CPK。
+  //   - 目标路径保留 data/ 前缀，与官方 CPK 内结构一致。
+  // 绝不散铺到游戏根 data_win32 —— 用户明确要求那里保持干净。
   const QString assetStage = work + QStringLiteral("/data_win32_modmanager");
   if (QFileInfo(assetStage).isDir()) QDir(assetStage).removeRecursively();
   QDir().mkpath(assetStage);
   int assetFiles = 0;
-  // 资源收集：v3.7.5 起 preparePayload 跳过 NSC 源（保留原始结构），
-  // 资源在 Resources/Files/data/<root>/*；但老的散铺模组资源已在模组根，
-  // 所以两个根都要扫，映射到 CPK 内 data/<root>/*。
+  static const QStringList assetSkipKeywords = {
+      QStringLiteral("characode"), QStringLiteral("damageprm"),
+      QStringLiteral("duelPlayerParam"), QStringLiteral("playerSettingParam"),
+      QStringLiteral("skillCustomizeParam"), QStringLiteral("spSkillCustomizeParam"),
+      QStringLiteral("characterSelectParam"), QStringLiteral("afterAttachObject"),
+      QStringLiteral("costumeParam"), QStringLiteral("playerDoubleEffectParam"),
+      QStringLiteral("cmnparam"), QStringLiteral("supportActionParam"),
+      QStringLiteral("player_icon"), QStringLiteral("awakeAura"),
+      QStringLiteral("appearanceAnm"), QStringLiteral("skillIndexSettingParam"),
+      QStringLiteral("spTypeSupportParam"), QStringLiteral("privateCamera"),
+      QStringLiteral("costumeBreakParam"), QStringLiteral("costumeBreakColorParam"),
+      QStringLiteral("supportSkillRecoverySpeedParam"), QStringLiteral("damageeff"),
+      QStringLiteral("effectprm"), QStringLiteral("StageInfo"),
+      QStringLiteral("stageInfo"), QStringLiteral("messageInfo"),
+      QStringLiteral("commandListParam"), QStringLiteral("Dictionary"),
+      QStringLiteral("finalSpSkillCutIn"), QStringLiteral("flagprm"),
+      QStringLiteral("hugeAwakeComboCameraParam"), QStringLiteral("meDecalParam"),
+      QStringLiteral("situationVoice"), QStringLiteral("playerDecalSetting"),
+      QStringLiteral("pairSpSkillCombinationParam")};
+  auto copyAsset = [&](const QString& src, const QString& rel) {
+    const QString suffix = QFileInfo(src).suffix().toLower();
+    if (suffix != QStringLiteral("xfbin") && suffix != QStringLiteral("acb") &&
+        suffix != QStringLiteral("awb")) {
+      return;
+    }
+    if (suffix == QStringLiteral("xfbin")) {
+      const QString full = QDir::toNativeSeparators(src);
+      for (const QString& k : assetSkipKeywords) {
+        if (full.contains(k, Qt::CaseSensitive)) return;
+      }
+    }
+    const QString dst = assetStage + QStringLiteral("/") + rel;
+    QDir().mkpath(QFileInfo(dst).absolutePath());
+    if (QFile::exists(dst)) return;
+    if (QFile::copy(src, dst)) ++assetFiles;
+    else r.errors.append(QStringLiteral("asset copy failed: ") + rel);
+  };
   static const QSet<QString> aRoots = {"spc", "spcload", "skill", "sound", "ui",
                                        "rpg", "effect", "pt", "bossNrt"};
   for (const AddMod& m : addMods) {
-    // 两个收集根：(扫描根, 相对CPK数据的前缀)
-    QList<QPair<QString, QString>> roots;
-    roots.append(qMakePair(m.dir + QStringLiteral("/Resources/Files/data"), QString()));
-    roots.append(qMakePair(m.dir, QString()));
-    for (const auto& rp : roots) {
-      const QString scanRoot = rp.first;
-      if (!QFileInfo(scanRoot).isDir()) continue;
-      QDirIterator ai(scanRoot, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+    // 官方路径：Resources/Files/...，其中 data.nsc_shadowed -> data
+    const QString rf = m.dir + QStringLiteral("/Resources/Files");
+    if (QFileInfo(rf).isDir()) {
+      QDirIterator ai(rf, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
       while (ai.hasNext()) {
         const QString src = ai.next();
-        const QString rel = QDir(scanRoot).relativeFilePath(src);
-        const QStringList parts = rel.split(QLatin1Char('/'));
-        if (parts.isEmpty() || !aRoots.contains(parts.first())) continue;
-        if (paramNames.contains(QFileInfo(src).fileName())) continue;
-        bool skip = false;
-        for (const QString& part : parts) {
-          if (part == QStringLiteral("Resources") || part == QStringLiteral("data.nsc_shadowed") ||
-              part == QStringLiteral("moddingapi") || part == QStringLiteral("data")) {
-            skip = true; break;
-          }
+        QString rel = QDir(rf).relativeFilePath(src);
+        if (rel.startsWith(QStringLiteral("data.nsc_shadowed/"))) {
+          rel = QStringLiteral("data/") + rel.mid(18);
         }
-        if (skip) continue;
-        const QString dst = assetStage + QStringLiteral("/data/") + rel;
-        QDir().mkpath(QFileInfo(dst).absolutePath());
-        if (QFile::exists(dst)) continue;
-        if (QFile::copy(src, dst)) ++assetFiles;
-        else r.errors.append("asset copy failed: " + m.name + " " + rel);
+        copyAsset(src, rel);
+      }
+    }
+    // 兼容老式散铺模组：模组根下 skill/sound/spc/... -> CPK 内 data/...
+    for (const QString& root : aRoots) {
+      const QString rd = m.dir + QStringLiteral("/") + root;
+      if (!QFileInfo(rd).isDir()) continue;
+      QDirIterator li(rd, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+      while (li.hasNext()) {
+        const QString src = li.next();
+        copyAsset(src, QStringLiteral("data/") + root + QStringLiteral("/") +
+                           QDir(rd).relativeFilePath(src));
       }
     }
   }
