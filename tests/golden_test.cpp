@@ -61,10 +61,16 @@ void normalizeOpaque(QByteArray& b, int sof)
 
 bool checkRebuild(const QString& dir, const QString& tmp)
 {
-  const QString base = dir + QStringLiteral("/characterSelectParam.base.xfbin");
+  // mergeTable 按 base 文件名查 spec 表，夹具带 .base. 后缀，需按正式表名暂存。
+  const QString baseSrc = dir + QStringLiteral("/characterSelectParam.base.xfbin");
+  const QString base = tmp + QStringLiteral("/characterSelectParam.xfbin");
   const QString frag = dir + QStringLiteral("/characterSelectParam.frag.xfbin");
   const QString gold = dir + QStringLiteral("/characterSelectParam.golden.xfbin");
   const QString out = tmp + QStringLiteral("/rebuilt.xfbin");
+  if (!QFile::copy(baseSrc, base)) {
+    std::fprintf(stderr, "FAIL 0 stage base fixture failed\n");
+    return false;
+  }
   QString err;
   const int added = nsc::Cpk::rebuildTableFile(base, frag, out, &err);
   if (added != 3) {
