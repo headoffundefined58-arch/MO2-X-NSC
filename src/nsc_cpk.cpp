@@ -489,7 +489,8 @@ int mergeTable(const QString& path, const QString& fragPath, const QString& outP
   QFile fo(outPath);
   if (!fo.open(QIODevice::WriteOnly)) { *err = "write failed: " + outPath; return -1; }
   fo.write(out);
-  return added;
+  // replace 分支删旧记录后净增量可能为负；这是成功结果，不能当错误返回。
+  return qMax(0, added);
 }
 
 int rebuildTableFileImpl(const QString& basePath, const QString& fragPath,
