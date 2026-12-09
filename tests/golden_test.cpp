@@ -1,9 +1,11 @@
 // 离线 golden test：不启动游戏、不依赖 MO2，只验证 ConvertToFile 式整表重建。
 //
-// 三个检查点（对应方案 §Step 3）：
+// 四个检查点（对应方案 §Step 3）：
 //   ① base + frag 重建后与 21:24 官方好产物逐字节相同（4 个官方不透明校验字归一化）；
 //   ② 新 characode 能追加进 4 字节内联码表；
-//   ③ 选人表空位分配遵守 page[0,7] / slot[1,24]（好产物 page7/slot13 后应给 slot14）。
+//   ③ 选人表空位分配遵守 page[0,7] / slot[1,24]（好产物 page7/slot13 后应给 slot14）；
+//   ④ 探测字段表（fieldsKnown=false）能探出全部真实字符串字段，且重建后字符串不丢
+//      —— 黑屏回归根因：0.9 阈值漏掉 skillCustomizeParam 的 3/4 字段。
 //
 // 用法：golden_test <fixture-dir>（默认取当前目录下的 tests/golden）
 
@@ -159,6 +161,47 @@ bool checkSlots(const QString& dir)
   return true;
 }
 
+// 检查点 4：探测字段表（fieldsKnown=false）必须探出全部真实字符串字段。
+// 0.9 阈值只会探到 skillCustomizeParam 的 0x48，漏掉 0x78/0x168/0x198，
+// 导致游戏读技能数据越界黑屏 —— 这是本次黑屏回归的根因，必须锁死。
+bool checkDetectedFields(const QString& dir, const QString& tmp)
+{
+  const QString base = dir + QStringLiteral("/skillCustomizeParam.xfbin");
+  const int count = nsc::Cpk::probeStringFieldCount(base);
+  if (count != 4) {
+    std::fprintf(stderr, "FAIL 4a detected fields = %d, expected 4\n", count);
+    return false;
+  }
+
+  const QString frag = dir + QStringLiteral("/skillCustomizeParam.frag.xfbin");
+  const QString localBase = tmp + QStringLiteral("/skillCustomizeParam.xfbin");
+  if (!QFile::copy(base, localBase)) {
+    std::fprintf(stderr, "FAIL 4b stage base failed\n");
+    return false;
+  }
+  const QString out = tmp + QStringLiteral("/skillCustomize.rebuilt.xfbin");
+  QString err;
+  const int added = nsc::Cpk::rebuildTableFile(localBase, frag, out, &err);
+  if (added != 1) {
+    std::fprintf(stderr, "FAIL 4c rebuild added=%d err=%s\n", added, qPrintable(err));
+    return false;
+  }
+  QByteArray b;
+  if (!readFile(out, &b)) {
+    std::fprintf(stderr, "FAIL 4d read rebuilt\n");
+    return false;
+  }
+  // 新增记录的所有字符串都应出现在紧凑池里。
+  for (const char* s : {"c_jyu_641", "c_jyu_8tnr_1", "c_jyu_8tnr_3", "c_jyu_8tnr_4"}) {
+    if (!b.contains(s)) {
+      std::fprintf(stderr, "FAIL 4e missing string %s in rebuilt table\n", s);
+      return false;
+    }
+  }
+  std::printf("PASS 4  detected-field table keeps all 4 skill strings\n");
+  return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -178,6 +221,7 @@ int main(int argc, char** argv)
   ok = checkRebuild(dir, tmp.path()) && ok;
   ok = checkCharacode(dir, tmp.path()) && ok;
   ok = checkSlots(dir) && ok;
+  ok = checkDetectedFields(dir, tmp.path()) && ok;
   std::printf("golden test: %s\n", ok ? "ALL PASS" : "FAILED");
   return ok ? 0 : 1;
 }

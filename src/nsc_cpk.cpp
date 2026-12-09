@@ -247,7 +247,12 @@ std::vector<int> detectStringFields(const QByteArray& raw, int sof, int count, i
       const uchar c = static_cast<uchar>(raw.at(static_cast<int>(t)));
       if (c >= 32 && c < 127) ++hit;
     }
-    if (hit >= count * 0.9) out.push_back(fo);
+    // 阈值 0.9 会把「部分记录才有值」的真实字符串字段漏掉（如
+    // skillCustomizeParam 的 0x78/0x168/0x198 命中率 74~79%、player_icon
+    // 的 0x10/0x20 命中率 47%）。漏掉后 rebuildTable 只重建探测到的字段，
+    // 其余字段的指针保持旧值却指向新紧凑池 -> 游戏读技能数据越界 -> 黑屏。
+    // 实测：真实字段命中率 >=47%，非字段噪声 <=25%，0.4 可干净分开。
+    if (hit >= count * 0.4) out.push_back(fo);
   }
   return out;
 }
@@ -841,6 +846,20 @@ bool mergeCharacodeFile(const QString& basePath, const QString& code,
                         const QString& outPath, QString* err)
 {
   return mergeCharacodeFileImpl(basePath, code, outPath, err);
+}
+
+int probeStringFieldCount(const QString& tablePath)
+{
+  QFile f(tablePath);
+  if (!f.open(QIODevice::ReadOnly)) return 0;
+  const QByteArray d = f.readAll();
+  int ver = 0, n = 0;
+  const int sof = locateSof(d, &ver, &n);
+  if (sof < 0 || n <= 0) return 0;
+  const auto it = specs().find(QFileInfo(tablePath).fileName());
+  const int rec = (it == specs().end()) ? 0 : it->second.rec;
+  if (rec <= 0) return 0;
+  return static_cast<int>(detectStringFields(d, sof, n, rec).size());
 }
 
 /// 把 Qt 资源里的文件释放到磁盘（幂等，已存在且大小相同则跳过）。

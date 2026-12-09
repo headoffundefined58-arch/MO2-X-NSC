@@ -46,6 +46,9 @@ Result compile(const QString& basePath, const QString& profile,
 int rebuildTableFile(const QString& basePath, const QString& fragPath,
                      const QString& outPath, QString* err);
 
+/// 探测一张表里的字符串字段数（供 golden test 校验探测阈值未回退）。
+int probeStringFieldCount(const QString& tablePath);
+
 /// 追加一个 characode 到 4 字节内联码表（幂等）。成功返回 true。
 bool mergeCharacodeFile(const QString& basePath, const QString& code,
                         const QString& outPath, QString* err);
