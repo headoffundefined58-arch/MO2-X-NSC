@@ -57,6 +57,15 @@ jobs:
       - name: Golden test (offline serialization gate)
         shell: pwsh
         run: |
+          # nsc_golden_test.exe 静态导入 Qt6Core.dll；aqtinstall 只装不注册 PATH，
+          # 加载器找不到 -> 0xC0000135 STATUS_DLL_NOT_FOUND（CRT 之前崩，零测试输出）。
+          # 必须和 ctest 在同一个 run: 步骤前置注入（$env: 修改不跨步骤）。
+          $qtBin = Join-Path -Path $env:QT_ROOT -ChildPath "$env:QT_VERSION\$env:QT_ARCH_DIR\bin"
+          if (-not (Test-Path -LiteralPath (Join-Path $qtBin 'Qt6Core.dll'))) {
+            throw "Qt6Core.dll missing in $qtBin (QT_ROOT=$env:QT_ROOT QT_VERSION=$env:QT_VERSION QT_ARCH_DIR=$env:QT_ARCH_DIR)"
+          }
+          $env:PATH = "$qtBin$([IO.Path]::PathSeparator)$env:PATH"
+          Write-Host "Qt bin prepended to PATH: $qtBin"
           ctest --test-dir build -C RelWithDebInfo --output-on-failure 2>&1 | Tee-Object -FilePath golden-test.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
