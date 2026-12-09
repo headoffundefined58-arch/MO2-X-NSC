@@ -632,39 +632,50 @@ void NscInstaller::runCompileBeforeRun()
               .arg(payloadMods)
               .arg(metaMods));
 
-  // ---- 原生步骤 2.8：MO2 插件内置 C++ 编译器，产出官方结构 CPK ----
-  // 把 NSC 管理器的表合并/打包流程做进插件本体：从内嵌官方 26 张基表 +
-  // 当前启用模组的碎片合并名单表，调内嵌 YACpkTool 打 param_files.cpk，
-  // 部署到游戏根 moddingapi/mods/base_game。零 Python 子进程、零 NSC DLL。
+  // ---- 步骤 2.8：调用官方 NSC 编译驱动（100% 复用管理器业务逻辑）----
+  // 原生 C++ 简化重实现产出的 CPK 与官方不一致：data_win32_modmanager.cpk
+  // 只有 8.8 MB（官方 272 MB），大量角色资源缺失 -> 启动黑屏。
+  // 因此改回官方 NscCompiler.exe（内部调 NSC_ModManager.dll 的
+  // bw_CompileModProcess_NSC），产物写到游戏根 moddingapi/mods/base_game。
   {
-    // CPK 本体只写 MO2 实例域 staging，游戏物理根零写入。
-    const QString staging = base + QStringLiteral("/_nsc_staging");
-    QDir().mkpath(staging);
-    logLine(QStringLiteral("  step2.8 cpk compile: BEGIN (native C++, staging)"));
-    const nsc::Cpk::Result cr =
-        nsc::Cpk::compile(base, profile, staging, backup);
-    logLine(QStringLiteral("  cpk native: ok=%1 add=%2 merged=%3 records=%4 "
-                           "tables=%5 assets=%6 staging=%7")
-                .arg(cr.ok ? QStringLiteral("yes") : QStringLiteral("no"))
-                .arg(cr.addMods)
-                .arg(cr.fragmentsMerged)
-                .arg(cr.recordsAdded)
-                .arg(cr.tablesStaged)
-                .arg(cr.assetsScattered)
-                .arg(cr.stagingPath));
-    if (!cr.cpkPath.isEmpty()) {
-      logLine(QStringLiteral("  cpk native: ") + cr.cpkPath);
-    }
-    for (const QString& e : cr.errors.mid(0, 8)) {
-      logLine(QStringLiteral("  cpk native WARN: ") + e);
-    }
-    if (cr.ok) {
-      QStringList pubErrors;
-      const bool published = nsc::Cpk::publishStagingToOverwrite(base, staging, &pubErrors);
-      logLine(QStringLiteral("  staging publish: %1 -> overwrite/moddingapi/mods/base_game")
-                  .arg(published ? QStringLiteral("ok") : QStringLiteral("FAILED")));
-      for (const QString& e : pubErrors.mid(0, 8)) {
-        logLine(QStringLiteral("  staging publish WARN: ") + e);
+    const QString driver = QStringLiteral("E:/NSC/NscCompiler.exe");
+    const QString root = gameRootPath();
+    logLine(QStringLiteral("  step2.8 cpk compile: BEGIN (official NscCompiler)"));
+    if (!QFileInfo::exists(driver)) {
+      logLine(QStringLiteral("  cpk official: FAILED driver missing: ") + driver);
+    } else {
+      QProcess proc;
+      proc.setProcessChannelMode(QProcess::MergedChannels);
+      proc.start(driver, QStringList() << root << base << profile);
+      bool ok = false;
+      if (!proc.waitForStarted(10000)) {
+        logLine(QStringLiteral("  cpk official: FAILED to start"));
+      } else if (!proc.waitForFinished(300000)) {
+        proc.kill();
+        proc.waitForFinished();
+        logLine(QStringLiteral("  cpk official: TIMEOUT"));
+      } else {
+        ok = (proc.exitCode() == 0);
+        const QString out = QString::fromLocal8Bit(proc.readAllStandardOutput());
+        const QStringList lines = out.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        for (const QString& l : lines.mid(qMax(0, lines.size() - 12))) {
+          logLine(QStringLiteral("  cpk official: ") + l.trimmed());
+        }
+        logLine(QStringLiteral("  cpk official: exit=%1").arg(proc.exitCode()));
+      }
+      if (ok) {
+        // 旧的自研 CPK 若还在 overwrite 里会遮蔽官方产物，必须清掉。
+        const QString ov = base + QStringLiteral("/overwrite/moddingapi/mods/base_game");
+        const QStringList names = {
+            QStringLiteral("param_files.cpk"),
+            QStringLiteral("data_win32_modmanager.cpk"),
+            QStringLiteral("resources_modmanager.cpk"),
+            QStringLiteral("cpk_assets.cpk")};
+        for (const QString& n : names) {
+          QFile::remove(ov + QStringLiteral("/") + n);
+          QFile::remove(ov + QStringLiteral("/") + n + QStringLiteral(".info"));
+        }
+        logLine(QStringLiteral("  cpk official: stale native CPKs removed from overwrite"));
       }
     }
   }
