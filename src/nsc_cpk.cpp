@@ -84,6 +84,8 @@ const std::map<QString, TableSpec>& specs()
       {"playerDoubleEffectParam.xfbin", {0x078, {0x08, 0x20, 0x28}, true, true}},
       {"player_icon.xfbin", {0x028, {0x08, 0x10, 0x18, 0x20}, true, true}},
       {"awakeAura.xfbin", {0x048, {0x00, 0x10, 0x18, 0x28}, true, true}},
+      // messageInfo 是 NUCC 1001 表：48 字节记录，3 个 8 字节字符串指针。
+      {"messageInfo.bin.xfbin", {0x030, {0x08, 0x10, 0x18}, true, true}},
   };
   return s;
 }
@@ -491,6 +493,77 @@ int mergeTable(const QString& path, const QString& fragPath, const QString& outP
   fo.write(out);
   // replace 分支删旧记录后净增量可能为负；这是成功结果，不能当错误返回。
   return qMax(0, added);
+}
+
+/// mod 的 messageInfo 碎片里，字符串指针不是相对本记录字段的偏移，
+/// 而是相对作者那张完整表的池基准。实测基准 = 碎片池起点 - 最小指针值，
+/// 例如 Naruto 碎片 min=0x173、池起点=0x3fc -> 基准 0x289。
+/// 这里把每个指针改写成 rebuildTable 需要的「相对本字段」偏移。
+static bool normalizeMessageFragment(const QByteArray& in, QByteArray* out, QString* err)
+{
+  int ver = 0, n = 0;
+  const int sof = locateSof(in, &ver, &n);
+  if (sof < 0 || n <= 0) { *err = "message sof/count failed"; return false; }
+  const int rec = 0x30;
+  const int poolStart = sof + 0x10 + n * rec;
+  if (poolStart > in.size() - TAIL) { *err = "message pool OOB"; return false; }
+
+  quint64 minPtr = ULLONG_MAX;
+  for (int i = 0; i < n; ++i) {
+    const int e = sof + 0x10 + i * rec;
+    for (int fo : {8, 16, 24}) {
+      const quint64 v = static_cast<quint64>(le32(in, e + fo));
+      if (v && v < minPtr) minPtr = v;
+    }
+  }
+  if (minPtr == ULLONG_MAX) { *err = "message no pointers"; return false; }
+  const qint64 base = static_cast<qint64>(poolStart) - static_cast<qint64>(minPtr);
+
+  QByteArray b = in;
+  for (int i = 0; i < n; ++i) {
+    const int e = sof + 0x10 + i * rec;
+    for (int fo : {8, 16, 24}) {
+      const quint64 v = static_cast<quint64>(le32(b, e + fo));
+      if (!v) continue;
+      const qint64 abs = base + static_cast<qint64>(v);
+      if (abs < 0 || abs >= b.size() - TAIL) {
+        putLE32(b, e + fo, 0);
+        putLE32(b, e + fo + 4, 0);
+        continue;
+      }
+      const qint64 rel = abs - (static_cast<qint64>(e) + fo);
+      if (rel < 0 || rel > UINT32_MAX) {
+        putLE32(b, e + fo, 0);
+        putLE32(b, e + fo + 4, 0);
+      } else {
+        putLE32(b, e + fo, static_cast<quint32>(rel));
+        putLE32(b, e + fo + 4, 0);
+      }
+    }
+  }
+  *out = std::move(b);
+  return true;
+}
+
+/// 把一个 mod 的 messageInfo 碎片并入当前语言表。返回净增记录数。
+static int mergeMessageFile(const QString& basePath, const QString& fragPath,
+                            const QString& outPath, QString* err)
+{
+  QByteArray frag;
+  { QFile f(fragPath); if (!f.open(QIODevice::ReadOnly)) { *err = "message frag open failed"; return -1; } frag = f.readAll(); }
+  QByteArray norm;
+  if (!normalizeMessageFragment(frag, &norm, err)) return -1;
+  const auto it = specs().find(QStringLiteral("messageInfo.bin.xfbin"));
+  if (it == specs().end()) { *err = "no message spec"; return -1; }
+  QByteArray base;
+  { QFile f(basePath); if (!f.open(QIODevice::ReadOnly)) { *err = "message base open failed"; return -1; } base = f.readAll(); }
+  QByteArray out;
+  int added = 0;
+  if (!rebuildTable(base, norm, it->second, -1, &out, &added, err)) return -1;
+  QFile o(outPath);
+  if (!o.open(QIODevice::WriteOnly)) { *err = "message write failed"; return -1; }
+  o.write(out);
+  return added;
 }
 
 int rebuildTableFileImpl(const QString& basePath, const QString& fragPath,
@@ -1013,6 +1086,70 @@ QString findYacCpkTool(const QString& basePath)
   return QString();
 }
 
+/// duelPlayerParam 是独立布局（不是标准 NUCC 表）：
+///   SOF = 68 + be32(0x10)，记录数 = be32(0x24)-1，
+///   每条记录 808 字节步进、前 780 字节有效，最后一条后面没有 28 字节填充。
+/// mod 碎片里的 BinName 通常与基表已有模型同名（如 8tnr_lx 模组的 BinName=8tnr），
+/// 官方做法是替换该条记录而不是再追加一条同名记录 —— 同名重复会让引擎取到
+/// 旧模型，表现为“选人只有描边/没有建模”。
+static bool mergeDuelPlayerParam(const QString& basePath, const QString& fragPath,
+                                 const QString& outPath, QString* err)
+{
+  QByteArray b, f;
+  { QFile in(basePath); if (!in.open(QIODevice::ReadOnly)) { *err = "duel base open failed"; return false; } b = in.readAll(); }
+  { QFile in(fragPath); if (!in.open(QIODevice::ReadOnly)) { *err = "duel frag open failed"; return false; } f = in.readAll(); }
+  auto be = [](const QByteArray& d, int o) -> quint32 {
+    if (o < 0 || o + 4 > d.size()) return 0;
+    return (static_cast<quint32>(static_cast<uchar>(d[o])) << 24) |
+           (static_cast<quint32>(static_cast<uchar>(d[o+1])) << 16) |
+           (static_cast<quint32>(static_cast<uchar>(d[o+2])) << 8) |
+           static_cast<quint32>(static_cast<uchar>(d[o+3]));
+  };
+  auto putBe = [](QByteArray& d, int o, quint32 v) {
+    if (o < 0 || o + 4 > d.size()) return;
+    const uchar p[4] = {static_cast<uchar>(v >> 24), static_cast<uchar>(v >> 16),
+                        static_cast<uchar>(v >> 8), static_cast<uchar>(v)};
+    std::memcpy(d.data() + o, p, 4);
+  };
+  auto nameAt = [](const QByteArray& d, int o) {
+    if (o < 0 || o >= d.size()) return QByteArray();
+    int e = o; while (e < d.size() && d.at(e) != 0) ++e;
+    return d.mid(o, e - o);
+  };
+
+  constexpr int STRIDE = 808, DATA = 780;
+  const int bSof = 68 + static_cast<int>(be(b, 0x10));
+  const int fSof = 68 + static_cast<int>(be(f, 0x10));
+  const int bn = static_cast<int>(be(b, 0x24)) - 1;
+  const int fn = static_cast<int>(be(f, 0x24)) - 1;
+  if (bn < 0 || fn < 0 || bSof < 0 || fSof < 0 ||
+      bSof + bn * STRIDE > b.size() || fSof + fn * STRIDE > f.size()) {
+    *err = "duel layout OOB"; return false;
+  }
+
+  QByteArray out = b;
+  for (int i = 0; i < fn; ++i) {
+    const QByteArray rec = f.mid(fSof + i * STRIDE, DATA);
+    const QByteArray name = nameAt(rec, 0);
+    int hit = -1;
+    for (int x = 0; x < bn; ++x) {
+      if (nameAt(out, bSof + x * STRIDE) == name) { hit = x; break; }
+    }
+    if (hit >= 0) {
+      std::memcpy(out.data() + bSof + hit * STRIDE, rec.constData(), DATA);
+    } else {
+      // 新模型：补上一条记录步进所需的 28 字节填充，再写 780 字节数据。
+      out.append(QByteArray(STRIDE - DATA, '\0'));
+      out.append(rec);
+      putBe(out, 0x24, static_cast<quint32>(bn + i + 1));
+    }
+  }
+  QFile o(outPath);
+  if (!o.open(QIODevice::WriteOnly)) { *err = "duel write failed"; return false; }
+  o.write(out);
+  return true;
+}
+
 /// 官方 NSC 管理器的 Costume Mod 关键步骤：把新服装模型名写进
 /// duelPlayerParam 对应角色记录的第一个空服装槽。
 /// 布局（来自官方 DuelPlayerParamEditorViewModel.OpenFile）：
@@ -1201,6 +1338,7 @@ Result compile(const QString& basePath, const QString& profile,
 
   // 当前名单表映射：表名 -> 路径（初始都是基表）
   std::map<QString, QString> cur;
+  std::map<QString, QString> curMsg;  // 语言 -> 已合并 mod 文本的 messageInfo
   for (const QString& t : mergeTableNames()) {
     const QString src = tc + QStringLiteral("/") + t;
     if (QFileInfo::exists(src)) cur[t] = src;
@@ -1456,6 +1594,57 @@ Result compile(const QString& basePath, const QString& profile,
       r.recordsAdded += added;
     }
 
+    // duelPlayerParam：建模记录必须跟着 mod 走。此前只把它当基表原样打包，
+    // 新角色虽然写进 characode，却没有对应模型记录 -> 选人只剩描边。
+    {
+      const QString dpFrag = m.frag + QStringLiteral("/spc/duelPlayerParam.xfbin");
+      if (QFileInfo::exists(dpFrag)) {
+        ++seq;
+        const QString dst = rosterWork + QStringLiteral("/s") +
+                            QString::number(seq, 10).rightJustified(3, QLatin1Char('0')) +
+                            QStringLiteral("/duelPlayerParam.xfbin");
+        QDir().mkpath(QFileInfo(dst).absolutePath());
+        QString err;
+        const QString dpKey = QStringLiteral("duelPlayerParam.xfbin");
+        const QString dpBase = cur.count(dpKey) ? cur[dpKey]
+                                                : (tc + QStringLiteral("/") + dpKey);
+        if (!mergeDuelPlayerParam(dpBase, dpFrag, dst, &err)) {
+          r.errors.append(m.name + " duelPlayerParam: " + err);
+        } else {
+          cur[QStringLiteral("duelPlayerParam.xfbin")] = dst;
+          r.fragmentsMerged++;
+        }
+      }
+    }
+
+    // messageInfo：官方把每个 mod 的 15 语言文本表逐条追加进基表。
+    // 我们此前只是原样复制基表，直接导致舍人/阿飞的技能名与奥义文本全空。
+    {
+      QDir md(m.frag + QStringLiteral("/message/WIN64"));
+      for (const QString& lang : md.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        const QString fp = md.filePath(lang + QStringLiteral("/messageInfo.bin.xfbin"));
+        if (!QFileInfo::exists(fp)) continue;
+        const QString dflt = tc + QStringLiteral("/message/WIN64/") + lang +
+                             QStringLiteral("/messageInfo.bin.xfbin");
+        const QString baseMsg = curMsg.count(lang) ? curMsg[lang] : dflt;
+        if (!QFileInfo::exists(baseMsg)) continue;
+        ++seq;
+        const QString dst = rosterWork + QStringLiteral("/s") +
+                            QString::number(seq, 10).rightJustified(3, QLatin1Char('0')) +
+                            QStringLiteral("/msg_") + lang + QStringLiteral(".bin.xfbin");
+        QDir().mkpath(QFileInfo(dst).absolutePath());
+        QString err;
+        const int added = mergeMessageFile(baseMsg, fp, dst, &err);
+        if (added < 0) {
+          r.errors.append(m.name + " message/" + lang + ": " + err);
+        } else {
+          curMsg[lang] = dst;
+          r.fragmentsMerged++;
+          r.recordsAdded += added;
+        }
+      }
+    }
+
     // Costume Mod（Models/ 型）：官方 NSC 管理器会改 duelPlayerParam 的服装槽，
     // 把 model_config.ini 的 BaseModel/AwakeModel 写进角色第一个空槽。
     if (m.frag.contains(QStringLiteral("/Models/"))) {
@@ -1525,8 +1714,11 @@ Result compile(const QString& basePath, const QString& profile,
                       QDir::Files, QDirIterator::Subdirectories);
       int nmsg = 0;
       while (mi.hasNext()) {
-        const QString src = mi.next();
-        const QString rel = QDir(msgSrc).relativeFilePath(src);
+        const QString src0 = mi.next();
+        const QString rel = QDir(msgSrc).relativeFilePath(src0);
+        const QString lang = QFileInfo(QFileInfo(rel).path()).fileName();
+        // 已合并 mod 文本的语言表优先，否则舍人/阿飞的技能与奥义全空。
+        const QString src = curMsg.count(lang) ? curMsg[lang] : src0;
         const QString dst = stage + QStringLiteral("/data/message/WIN64/") + rel;
         QDir().mkpath(QFileInfo(dst).absolutePath());
         if (QFile::copy(src, dst)) ++nmsg;
