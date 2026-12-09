@@ -37,9 +37,12 @@ struct Result {
  * stagingRoot: MO2 实例内的编译输出根（<instance>/_nsc_staging），
  *              绝不写游戏物理根；产物经 VFS 覆盖层注入。
  * backupRoot: 备份/工作根
+ * gameRoot:   游戏物理根；gfx 产物按 2.0.1.1 写 data/ui/flash/OTHER，
+ *             为空时只记 error、不写 staging 冒充。
  */
 Result compile(const QString& basePath, const QString& profile,
-               const QString& stagingRoot, const QString& backupRoot);
+               const QString& stagingRoot, const QString& backupRoot,
+               const QString& gameRoot);
 
 /// ConvertToFile 式整表重建（纯函数式：base + frag -> out）。
 /// 供 compile() 与离线 golden test 共用；返回并入的记录数，失败返回 -1。

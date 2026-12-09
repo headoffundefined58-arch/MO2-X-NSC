@@ -1,10 +1,13 @@
 #include "nsc_cpk.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QList>
+#include <QMap>
 #include <QProcess>
 #include <QResource>
 #include <QSettings>
@@ -355,7 +358,8 @@ bool deserializeRecords(const QByteArray& d, int sof, int n, int rec,
 bool rebuildTable(const QByteArray& base, const QByteArray& frag,
                   const TableSpec& spec, int suffixField,
                   QByteArray* out, int* added, QString* err,
-                  bool replace = false, int keyField = -1, qint32 keyValue = 0)
+                  bool replace = false, int keyField = -1, qint32 keyValue = 0,
+                  const QMap<QByteArray, QByteArray>* suffixMap = nullptr)
 {
   int bver = 0, bn = 0, fver = 0, fn = 0;
   const int bsof = locateSof(base, &bver, &bn);
@@ -388,11 +392,21 @@ bool rebuildTable(const QByteArray& base, const QByteArray& frag,
     return false;
   }
   // 官方 NSC 管理器给新角色的 CSP/PSP code 加 _000001 后缀。
+  // 传入 suffixMap 时按官方 TitleViewModel.cs:1917-1928 的冲突递增结果改写
+  // （同一映射同时用于 PSP_code 与 CSP_code）；未传入则维持原 _000001 行为，
+  // 保证 golden 包装函数 rebuildTableFile 的结果不变。
   if (suffixField >= 0) {
     for (size_t k = 0; k < sfields.size(); ++k) {
       if (sfields[k] != suffixField) continue;
       for (Rec& r : fragRecs) {
-        if (!r.str[k].isEmpty()) r.str[k].append("_000001");
+        if (r.str[k].isEmpty()) continue;
+        if (suffixMap) {
+          const auto it = suffixMap->constFind(r.str[k]);
+          if (it != suffixMap->constEnd()) r.str[k] = it.value();
+          // 官方 csp_code_replace.ContainsKey 才改名；无键则保持原样。
+        } else {
+          r.str[k].append("_000001");
+        }
       }
     }
   }
@@ -480,7 +494,8 @@ bool rebuildTable(const QByteArray& base, const QByteArray& frag,
 
 int mergeTable(const QString& path, const QString& fragPath, const QString& outPath,
                QString* err, int suffixField = -1,
-               bool replace = false, int keyField = -1, qint32 keyValue = 0)
+               bool replace = false, int keyField = -1, qint32 keyValue = 0,
+               const QMap<QByteArray, QByteArray>* suffixMap = nullptr)
 {
   QByteArray base, frag;
   {
@@ -498,7 +513,7 @@ int mergeTable(const QString& path, const QString& fragPath, const QString& outP
   QByteArray out;
   int added = 0;
   if (!rebuildTable(base, frag, it->second, suffixField, &out, &added, err,
-                    replace, keyField, keyValue)) return -1;
+                    replace, keyField, keyValue, suffixMap)) return -1;
   QFile fo(outPath);
   if (!fo.open(QIODevice::WriteOnly)) { *err = "write failed: " + outPath; return -1; }
   fo.write(out);
@@ -1020,6 +1035,282 @@ int scatterAssets(const QString& modDir, const QString& data32,
   return n;
 }
 
+// ---------------------------------------------------------------------------
+// 2.0.1.1 gfx 编译链（TitleViewModel.cs:4083-4223）原生复刻。
+// 全部只生成 QByteArray / 由调用方写盘，绝不修改 toolchain 基表。
+
+static void appendU8(QByteArray* out, quint8 v)
+{
+  out->append(static_cast<char>(v));
+}
+
+static void appendU16LE(QByteArray* out, quint16 v)
+{
+  const char p[2] = {static_cast<char>(v & 0xFF), static_cast<char>((v >> 8) & 0xFF)};
+  out->append(p, 2);
+}
+
+static void appendU32LE(QByteArray* out, quint32 v)
+{
+  const char p[4] = {static_cast<char>(v & 0xFF),
+                     static_cast<char>((v >> 8) & 0xFF),
+                     static_cast<char>((v >> 16) & 0xFF),
+                     static_cast<char>((v >> 24) & 0xFF)};
+  out->append(p, 4);
+}
+
+static void putU16LE(QByteArray* b, int off, quint16 v)
+{
+  if (off < 0 || off + 2 > b->size()) return;
+  std::memcpy(b->data() + off, &v, 2);
+}
+
+/// 基表 player_icon 的全部 BaseIcon(+0x08)，对应源码 1699-1705。
+static void collectBasePlayerIconNames(const QString& tablePath, QSet<QByteArray>* out,
+                                       QStringList* errors)
+{
+  const auto it = specs().find(QStringLiteral("player_icon.xfbin"));
+  if (it == specs().end()) return;
+  QFile f(tablePath);
+  if (!f.open(QIODevice::ReadOnly)) {
+    if (errors) errors->append(QStringLiteral("player_icon base open failed: ") + tablePath);
+    return;
+  }
+  const QByteArray b = f.readAll();
+  const int sof = locateSof(b, nullptr, nullptr);
+  const int n = tableCount(tablePath);
+  if (sof < 0 || n <= 0) return;
+  const int rec = it->second.rec;
+  const int ent = sof + 0x10;
+  for (int i = 0; i < n; ++i) {
+    const QByteArray s = recordString(b, ent + i * rec, 0x08, rec);
+    if (!s.isEmpty()) out->insert(s);
+  }
+}
+
+/// 本次并入的新 player_icon 记录里的 BaseIcon；源码 2484-2486 / 3607-3609。
+static void collectNewPlayerIconNames(const QString& tablePath, int first, int last,
+                                      const QSet<QByteArray>& baseIcons,
+                                      QStringList* iconNames, QStringList* errors)
+{
+  if (!iconNames || first < 0 || last <= first) return;
+  const auto it = specs().find(QStringLiteral("player_icon.xfbin"));
+  if (it == specs().end()) return;
+  QFile f(tablePath);
+  if (!f.open(QIODevice::ReadOnly)) {
+    if (errors) errors->append(QStringLiteral("player_icon merged open failed: ") + tablePath);
+    return;
+  }
+  const QByteArray b = f.readAll();
+  const int sof = locateSof(b, nullptr, nullptr);
+  const int n = tableCount(tablePath);
+  if (sof < 0 || n <= 0) return;
+  const int rec = it->second.rec;
+  const int ent = sof + 0x10;
+  const int end = qMin(last, n);
+  for (int i = first; i < end; ++i) {
+    const QByteArray s = recordString(b, ent + i * rec, 0x08, rec);
+    if (s.isEmpty() || baseIcons.contains(s)) continue;
+    const QString name = QString::fromUtf8(s);
+    if (!iconNames->contains(name)) iconNames->append(name);
+  }
+}
+
+/// 复制 DefaultIcons 到 cpk_assets stage，并返回去 "_charicon_s" 后缀的图标名。
+/// 源码 4131-4143；成功版只有 s_test_charicon_s.xfbin。
+static QStringList stageDefaultIcons(const QString& toolchain, const QString& cpkAssetsStage,
+                                     QStringList* errors)
+{
+  QStringList names;
+  const QString srcDir = toolchain + QStringLiteral("/DefaultIcons");
+  QDir src(srcDir);
+  if (!src.exists()) {
+    if (errors) errors->append(QStringLiteral("DefaultIcons missing: ") + srcDir);
+    return names;
+  }
+  QStringList files;
+  QDirIterator it(srcDir, QStringList{QStringLiteral("*.xfbin")},
+                  QDir::Files, QDirIterator::Subdirectories);
+  while (it.hasNext()) files.append(it.next());
+  std::sort(files.begin(), files.end(), [](const QString& a, const QString& b) {
+    return QFileInfo(a).fileName().compare(QFileInfo(b).fileName(), Qt::CaseInsensitive) < 0;
+  });
+  const QString dstDir = cpkAssetsStage +
+      QStringLiteral("/data/ui/flash/OTHER/charicon_s");
+  QDir().mkpath(dstDir);
+  for (const QString& f : files) {
+    const QString fileName = QFileInfo(f).fileName();
+    const QString dst = dstDir + QStringLiteral("/") + fileName;
+    QFile::remove(dst);
+    if (!QFile::copy(f, dst)) {
+      if (errors) errors->append(QStringLiteral("DefaultIcons copy failed: ") + fileName);
+      continue;
+    }
+    QString name = QFileInfo(f).completeBaseName();
+    name.remove(QStringLiteral("_charicon_s"));
+    names.append(name);
+  }
+  return names;
+}
+
+/// 源码 4124-4129：charsel.gfx[0x40950] = 1 + MaxPage(合并后选人表)。
+static QByteArray patchedCharselGfx(const QString& toolchain,
+                                    const QString& mergedSelectTable,
+                                    QStringList* errors)
+{
+  QFile gf(toolchain + QStringLiteral("/charsel.gfx"));
+  if (!gf.open(QIODevice::ReadOnly)) {
+    if (errors) errors->append(QStringLiteral("charsel.gfx open failed"));
+    return QByteArray();
+  }
+  QByteArray g = gf.readAll();
+  if (g.size() <= 0x40950) {
+    if (errors) errors->append(QStringLiteral("charsel.gfx too small for page offset"));
+    return QByteArray();
+  }
+  QFile tf(mergedSelectTable);
+  if (!tf.open(QIODevice::ReadOnly)) {
+    if (errors) errors->append(QStringLiteral("merged characterSelectParam open failed"));
+    return QByteArray();
+  }
+  const QByteArray t = tf.readAll();
+  const int sof = locateSof(t, nullptr, nullptr);
+  const int n = tableCount(mergedSelectTable);
+  if (sof < 0 || n <= 0) {
+    if (errors) errors->append(QStringLiteral("merged characterSelectParam invalid"));
+    return QByteArray();
+  }
+  const int ent = sof + 0x10;
+  if (ent < 0 || static_cast<qint64>(ent) + static_cast<qint64>(n) * REC_SIZE > t.size()) {
+    if (errors) errors->append(QStringLiteral("merged characterSelectParam OOB"));
+    return QByteArray();
+  }
+  int maxPage = 0;
+  for (int i = 0; i < n; ++i) {
+    const int e = ent + i * REC_SIZE;
+    maxPage = qMax(maxPage, static_cast<int>(le32(t, e + PAGE_OFF)));
+  }
+  g[0x40950] = static_cast<char>((1 + maxPage) & 0xFF);
+  return g;
+}
+
+/// 源码 4173-4223：charicon_s.gfx 四段动态生成。
+/// 已用游戏根 108924B 产物逐字节回放 MATCH（8tnr -> s_test，n=2）。
+static QByteArray patchedChariconGfx(const QString& toolchain,
+                                     const QStringList& iconNames,
+                                     QStringList* errors)
+{
+  static const unsigned char kSection[0x47] = {
+      0x0C, 0xFC, 0x85, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x80, 0x00, 0xBF, 0x00,
+      0x33, 0x00, 0x00, 0x00, 0x86, 0x01, 0x65, 0x80, 0x28, 0x05, 0x80, 0x28, 0x00, 0x02, 0x41, 0xFF,
+      0xFF, 0xD9, 0x40, 0x00, 0x05, 0x00, 0x00, 0x00, 0x41, 0x85, 0x01, 0xD9, 0x40, 0x00, 0x05, 0x00,
+      0x00, 0x0C, 0xB0, 0x0B, 0x00, 0x00, 0x20, 0x15, 0x96, 0x01, 0x60, 0x17, 0x62, 0x80, 0x3B, 0x54,
+      0x01, 0xD9, 0x60, 0x0E, 0xDB, 0x00, 0x00};
+  constexpr int kTemplateSize = 0x1A880;
+  constexpr int kIconCount = 0x1CE;
+  constexpr int kIconCount2 = 0xE3;
+  constexpr int kExternalImageCount = 5;
+
+  QFile f(toolchain + QStringLiteral("/charicon_s.gfx"));
+  if (!f.open(QIODevice::ReadOnly)) {
+    if (errors) errors->append(QStringLiteral("charicon_s.gfx open failed"));
+    return QByteArray();
+  }
+  const QByteArray src = f.readAll();
+  if (src.size() < kTemplateSize) {
+    if (errors) errors->append(QStringLiteral("charicon_s.gfx template too small"));
+    return QByteArray();
+  }
+  QByteArray header = src.left(0xCB);
+  QByteArray body1 = src.mid(0xCB, 0x4580);
+  QByteArray body2 = src.mid(0x464B, 0x120A);
+  QByteArray end = src.mid(0x5855, 0x1502B);
+
+  static const unsigned char kTag[9] = {0x09, 0x00, 0x0E, 0x00, 0x80, 0x00, 0x80, 0x00, 0x00};
+  for (int i = 0; i < iconNames.size(); ++i) {
+    QByteArray dds = iconNames.at(i).toLatin1();  // 与 Encoding.ASCII 一致
+    dds += QStringLiteral("_charicon_s.dds").toLatin1();
+    // header external-image 块（源码 4189-4195）
+    appendU8(&header, static_cast<quint8>(0x4C + dds.size()));
+    appendU8(&header, 0xFC);
+    appendU16LE(&header, static_cast<quint16>(kExternalImageCount + i));
+    header.append(reinterpret_cast<const char*>(kTag), sizeof(kTag));
+    appendU8(&header, static_cast<quint8>(dds.size()));
+    header.append(dds);
+    // body1 section（源码 4196-4207）
+    QByteArray section(reinterpret_cast<const char*>(kSection), sizeof(kSection));
+    putU16LE(&section, 0x02, static_cast<quint16>(kIconCount + i * 2));
+    putU16LE(&section, 0x04, static_cast<quint16>(kExternalImageCount + i));
+    putU16LE(&section, 0x14, static_cast<quint16>(kIconCount + 1 + i * 2));
+    putU16LE(&section, 0x29, static_cast<quint16>(kIconCount + i * 2));
+    body1.append(section);
+    // body2 name 段（源码 4203-4209）
+    const QByteArray name = iconNames.at(i).toLatin1();
+    appendU8(&body2, 0xFF);
+    appendU8(&body2, 0x0A);
+    appendU32LE(&body2, static_cast<quint32>(name.size() + 1));
+    body2.append(name);
+    static const unsigned char kNameTail[6] = {0x00, 0x85, 0x06, 0x03, 0x01, 0x00};
+    body2.append(reinterpret_cast<const char*>(kNameTail), sizeof(kNameTail));
+    appendU16LE(&body2, static_cast<quint16>(kIconCount + 1 + i * 2));
+    appendU8(&body2, 0x40);
+    appendU8(&body2, 0x00);
+  }
+  const int n = iconNames.size();
+  putLE32(body2, 0x02, static_cast<quint32>(body2.size() - 4));             // 4211
+  putU16LE(&body2, 0x06, static_cast<quint16>(kIconCount + n * 2));          // 4212
+  putU16LE(&body2, 0x08, static_cast<quint16>(kIconCount2 + n));             // 4213
+  putU16LE(&end, 0x08, static_cast<quint16>(kIconCount + 1 + n * 2));        // 4214
+  putU16LE(&end, 0x15, static_cast<quint16>(kIconCount + n * 2));            // 4215
+  putU16LE(&end, 0x7D, static_cast<quint16>(kIconCount + 1 + n * 2));        // 4216
+  putU16LE(&end, 0x14F7D, static_cast<quint16>(kIconCount + n * 2));         // 4217
+
+  QByteArray out = header;
+  out.append(body1);
+  out.append(body2);
+  out.append(end);
+  putLE32(out, 0x04, static_cast<quint32>(out.size()));                      // 4222
+  return out;
+}
+
+/// 覆盖游戏根 data/ui/flash/OTHER 前先备份到 <work>/gfx_backup。
+static void writeGameRootGfx(const QString& gameRoot, const QString& work,
+                             const QString& relative, const QByteArray& data,
+                             QStringList* errors)
+{
+  if (gameRoot.isEmpty()) {
+    if (errors) errors->append(QStringLiteral("gameRoot empty; gfx not written: ") + relative);
+    return;
+  }
+  if (data.isEmpty()) return;
+  const QString target = gameRoot + QStringLiteral("/") + relative;
+  QDir().mkpath(QFileInfo(target).absolutePath());
+  if (QFileInfo::exists(target)) {
+    static int backupSeq = 0;
+    const QString stamp = QDateTime::currentDateTimeUtc()
+                              .toString(QStringLiteral("yyyyMMdd_HHmmss_zzz")) +
+                          QStringLiteral("_") + QString::number(++backupSeq);
+    const QString backupDir = work + QStringLiteral("/gfx_backup");
+    QDir().mkpath(backupDir);
+    const QString backup = backupDir + QStringLiteral("/") +
+                           QFileInfo(target).fileName() + QStringLiteral(".") +
+                           stamp + QStringLiteral(".bak");
+    if (!QFile::copy(target, backup)) {
+      if (errors) errors->append(QStringLiteral("gfx backup failed: ") + target);
+      return;  // 备份失败就不覆盖，避免丢失用户产物
+    }
+  }
+  QFile::remove(target);
+  QFile out(target);
+  if (!out.open(QIODevice::WriteOnly)) {
+    if (errors) errors->append(QStringLiteral("gfx write failed: ") + target);
+    return;
+  }
+  if (out.write(data) != data.size()) {
+    if (errors) errors->append(QStringLiteral("gfx short write: ") + target);
+  }
+}
+
 }  // namespace
 
 bool nextSelectSlot(const QString& tablePath, int& page, int& slot)
@@ -1363,8 +1654,48 @@ bool publishStagingToGameRoot(const QString& gameRoot,
   return published >= 0;
 }
 
+/// 官方 TitleViewModel.cs:1917-1928：对碎片每条 PSP_code 无条件加 "_000001"，
+/// 若结果已存在于当前基表（含前序 mod 累加）则递增到 "_000002"...；同时把
+/// 旧→新映射记入 csp_code_replace，供 characterSelectParam 的 CSP_code 共用。
+/// 官方 PSPCodeExists 是完整串精确匹配（PlayerSettingParamViewModel.cs）。
+static QMap<QByteArray, QByteArray> buildPspSuffixMap(const QString& basePath,
+                                                      const QString& fragPath)
+{
+  QMap<QByteArray, QByteArray> map;
+  auto readCodes = [](const QString& p) {
+    QList<QByteArray> out;
+    QFile f(p);
+    if (!f.open(QIODevice::ReadOnly)) return out;
+    const QByteArray d = f.readAll();
+    int n = 0;
+    const int sof = locateSof(d, nullptr, &n);
+    if (sof < 0) return out;
+    const int ent = sof + RECORDS_REL;
+    for (int i = 0; i < n; ++i)
+      out.append(recordString(d, ent + i * 0x40, 0x10, 0x40));
+    return out;
+  };
+  QSet<QByteArray> baseCodes;
+  for (const QByteArray& c : readCodes(basePath))
+    if (!c.isEmpty()) baseCodes.insert(c);
+  for (const QByteArray& c : readCodes(fragPath)) {
+    // 碎片内重复 code 只映射一次（官方 Dictionary.Add 也不允许重复键）。
+    if (c.isEmpty() || map.contains(c)) continue;
+    int idx = 0;
+    QByteArray nw;
+    do {
+      ++idx;
+      nw = c + "_" + QByteArray::number(idx).rightJustified(6, QLatin1Char('0'));
+    } while (baseCodes.contains(nw));
+    baseCodes.insert(nw);
+    map.insert(c, nw);
+  }
+  return map;
+}
+
 Result compile(const QString& basePath, const QString& profile,
-               const QString& stagingRoot, const QString& backupRoot)
+               const QString& stagingRoot, const QString& backupRoot,
+               const QString& gameRoot)
 {
   Result r;
   r.stagingPath = stagingRoot;
@@ -1438,6 +1769,11 @@ Result compile(const QString& basePath, const QString& profile,
   // player_icon 的本次合并区间：服装模组要按官方语义写 CostumeID(+0x04)，
   // 只改本次并入的记录，不动基表已有图标。
   const QString iconKey = QStringLiteral("player_icon.xfbin");
+  // 2.0.1.1 的 BaseIcon 判重用基表已有集合（源码 1699-1705）。
+  QSet<QByteArray> basePlayerIcons;
+  collectBasePlayerIconNames(tc + QStringLiteral("/") + iconKey, &basePlayerIcons, &r.errors);
+  // mod 图标先入列，DefaultIcons 在 mod 循环结束后追加，顺序与官方一致。
+  QStringList gfxIconNames;
   int iconBefore = tableCount(cur.count(iconKey) ? cur[iconKey]
                                                  : (tc + QStringLiteral("/") + iconKey));
   int iconAfter = iconBefore;
@@ -1445,6 +1781,11 @@ Result compile(const QString& basePath, const QString& profile,
   for (const AddMod& m : addMods) {
     // ADD 型按序分配新索引；原版加服装用碎片自带的现有 CID
     const int cid = m.code.isAdd ? nextId++ : m.code.cid;
+    // 官方 csp_code_replace：PSP_code 旧→新映射，PSP 与 CSP 两张表共用。
+    QMap<QByteArray, QByteArray> pspSuffixMap;
+    // 官方 RemovedCSPCodes：replace 时被删 PSP 记录的旧 PSP_code，
+    // 供 characterSelectParam 找回原 page/slot。
+    QSet<QByteArray> removedCodes;
     // characode：只有 ADD 新忍者才追加；原版加服装不动 characode
     if (m.code.isAdd && !m.code.code.isEmpty()) {
       ++seq;
@@ -1472,57 +1813,36 @@ Result compile(const QString& basePath, const QString& profile,
         QDir().mkpath(QFileInfo(dst).absolutePath());
         const int before = tableCount(cur[t]);
         QString err;
-        // 官方产物里 PSP_code 全局唯一。碎片里的 CharacodeID(+0x04) 常常
-        // 是作者旧版表的值（如 9nrq=278，基表=281），用它做 replace 键
-        // 删不掉旧行 → 同角色两套 PSP 记录 → 选人后遍历越界崩溃。
-        // 按 PSP_code(+0x10) 判重：基表已有就整表保留，不追加、不改写。
-        auto pspCodeAt = [](const QByteArray& d, int e) -> QByteArray {
-          const quint32 off = le32(d, e + 0x10);
-          if (!off || e + 0x10 + off >= d.size()) return QByteArray();
-          return stringAt(d, static_cast<int>(e + 0x10 + off));
-        };
-        auto normPsp = [](QByteArray s) {
-          if (s.endsWith("_000001")) s.chop(7);
-          return s;
-        };
-        bool codeAlreadyInBase = false;
-        {
-          QByteArray baseData, fragData;
-          { QFile f(cur[t]); if (f.open(QIODevice::ReadOnly)) baseData = f.readAll(); }
-          { QFile f(fp);   if (f.open(QIODevice::ReadOnly)) fragData = f.readAll(); }
-          const int bs = locateSof(baseData, nullptr, nullptr);
-          const int fs = locateSof(fragData, nullptr, nullptr);
-          QSet<QByteArray> baseCodes;
-          if (bs >= 0) {
-            for (int i = 0; i < before; ++i) {
-              const QByteArray c = normPsp(pspCodeAt(baseData, bs + 0x10 + i * 0x40));
-              if (!c.isEmpty()) baseCodes.insert(c);
-            }
-          }
-          if (fs >= 0) {
-            const int fragN = tableCount(fp);
-            for (int i = 0; i < fragN; ++i) {
-              const QByteArray c = normPsp(pspCodeAt(fragData, fs + 0x10 + i * 0x40));
-              if (!c.isEmpty() && baseCodes.contains(c)) { codeAlreadyInBase = true; break; }
+        // 官方 2.0.1.1 TitleViewModel.cs:1917-1928：碎片 PSP_code 无条件加
+        // _000001，与当前基表完整串冲突则递增；映射供 characterSelectParam
+        // 的 CSP_code 共用。不再用「基表已有就跳过整表」的早退逻辑。
+        pspSuffixMap = buildPspSuffixMap(cur[t], fp);
+        // 官方 TitleViewModel.cs:1942-1951：replace 时先记下被删旧记录的
+        // PSP_code（RemovedCSPCodes），供 characterSelectParam 找回旧槽位。
+        if (!m.code.isAdd) {
+          QFile bf(cur[t]);
+          if (bf.open(QIODevice::ReadOnly)) {
+            const QByteArray bd = bf.readAll();
+            const int bs = locateSof(bd, nullptr, nullptr);
+            if (bs >= 0) {
+              const int bent = bs + 0x10;
+              for (int i = 0; i < before; ++i) {
+                const int be = bent + i * 0x40;
+                if (static_cast<qint32>(le32(bd, be + 0x04)) != cid) continue;
+                const QByteArray code = recordString(bd, be, 0x10, 0x40);
+                if (!code.isEmpty()) removedCodes.insert(code);
+              }
             }
           }
         }
         int added = 0;
-        if (codeAlreadyInBase) {
-          // 基表记录已覆盖该角色；保留基表原样，避免重复 PSP_ID。
-          QByteArray keep;
-          { QFile f(cur[t]); if (f.open(QIODevice::ReadOnly)) keep = f.readAll(); }
-          QFile o(dst);
-          if (o.open(QIODevice::WriteOnly)) o.write(keep);
-          cur[t] = dst;
-          r.fragmentsMerged++;
-        } else if (m.code.isAdd) {
-          added = mergeTable(cur[t], fp, dst, &err, 0x10);
+        if (m.code.isAdd) {
+          added = mergeTable(cur[t], fp, dst, &err, 0x10, false, -1, 0, &pspSuffixMap);
         } else {
-          added = mergeTable(cur[t], fp, dst, &err, 0x10, true, 0x04, cid);
+          added = mergeTable(cur[t], fp, dst, &err, 0x10, true, 0x04, cid, &pspSuffixMap);
         }
         if (added < 0) { r.errors.append(m.name + " psp: " + err); }
-        else if (!codeAlreadyInBase) {
+        else {
           // 修正 PSP 字段
           QByteArray b;
           { QFile f(dst); f.open(QIODevice::ReadOnly); b = f.readAll(); }
@@ -1553,18 +1873,28 @@ Result compile(const QString& basePath, const QString& profile,
             for (int i = start; i < after; ++i) {
               const int e = ent + i * 0x40;
               const qint32 pid = maxId + 1 + (i - start);
+              // 字段偏移来自官方 2.0.1.1 PlayerSettingParamViewModel.cs 的
+              // OpenFile/ConvertToFile（每记录 0x40 字节）：
+              // PSP_ID=+0x00, CharacodeID=+0x04, Unk=+0x0C, DLC_ID=+0x30,
+              // MainPSP_ID=+0x34, ReferenceCharacodeID=+0x38, Unk1=+0x3C。
+              // merge 只改字符串指针与 suffixField，数值字段仍是碎片原值。
+              const qint32 origRef = static_cast<qint32>(le32(b, e + 0x38));
+              const qint32 origMain = static_cast<qint32>(le32(b, e + 0x34));
               pspIds.push_back(pid);
               putI32(b, e + 0x00, pid);
               putI32(b, e + 0x04, cid);
-              // 官方产物对照：所有 ADD 新忍者（8tnr_lx / 9nrq / hnrq / cnrq）
-              // 的 MainPSP_ID(+0x34) 都保持 -1；只有原版加服装（2tnd: 54）
-              // 才是作者写好的主 PSP 索引。
-              // 曾经把 ADD 的 -1 改成自身 PSP_ID，游戏按该索引回查 PSP
-              // 时读到错误记录，选人后 0xC0000005（模块偏移 0x955937）。
-              if (m.code.isAdd) {
-                putI32(b, e + 0x30, -1);
-                putI32(b, e + 0x34, -1);
+              // 官方 TitleViewModel.cs:1961-1965：引用码超出原始基表数量则
+              // 指向新码，并置 Unk(+0x0C)=1。
+              if (origRef > baseCharCount) {
+                putI32(b, e + 0x38, cid);
+                putI32(b, e + 0x0C, 1);
               }
+              // 官方 1966-1969：仅当碎片原 MainPSP_ID != -1 时才改为本 mod
+              // 的首个新 PSP_ID（AddedPresetIds[0]）；原本 -1 的保持 -1。
+              if (origMain != -1 && !pspIds.empty())
+                putI32(b, e + 0x34, pspIds.front());
+              // 官方 1970：DLC_ID 恒置 -1。
+              putI32(b, e + 0x30, -1);
             }
             QFile o(dst);
             if (o.open(QIODevice::WriteOnly)) o.write(b);
@@ -1626,26 +1956,18 @@ Result compile(const QString& basePath, const QString& profile,
       const QString t = QStringLiteral("characterSelectParam.xfbin");
       const QString fp = m.frag + QStringLiteral("/") + fragSub(t) + QStringLiteral("/") + t;
       if (QFileInfo::exists(fp)) {
-        // replace 型角色的 CSP_code 会与基表旧记录冲突；官方是「删旧行+插新行」，
-        // 我们没有 PSP->CSP 全量映射前先保留基表槽位，避免重复选人条目导致点选崩溃。
-        if (!m.code.isAdd) continue;
         ++seq;
         const QString dst = rosterWork + QStringLiteral("/s") +
                             QString::number(seq, 10).rightJustified(3, QLatin1Char('0')) +
                             QStringLiteral("/") + t;
         QDir().mkpath(QFileInfo(dst).absolutePath());
         QString err;
-        const int added = mergeTable(cur[t], fp, dst, &err, 0x00);
+        // 官方 TitleViewModel.cs:2551-2554：CSP_code 用 csp_code_replace
+        // （即 PSP 的旧→新映射）改名，与 PSP_code 保持一致。
+        const int added = mergeTable(cur[t], fp, dst, &err, 0x00, false, -1, 0,
+                                     &pspSuffixMap);
         if (added < 0) { r.errors.append(m.name + " select: " + err); }
-        else if (!m.code.isAdd) {
-          // 原版加服装：保留碎片作者写的 Page/Slot/CostumeIndex + CSP_code。
-          // mergeTable 已经把新记录的字段原样追加进来，无需重分配槽位。
-          cur[t] = dst;
-          r.fragmentsMerged++;
-          r.recordsAdded += added;
-        }
         else {
-          // ADD 新忍者：Page = 最大页, Slot = 第一个空槽
           QByteArray b;
           { QFile f(dst); f.open(QIODevice::ReadOnly); b = f.readAll(); }
           const int sof = locateSof(b, nullptr, nullptr);
@@ -1653,6 +1975,7 @@ Result compile(const QString& basePath, const QString& profile,
           const int after = tableCount(dst);
           if (sof >= 0) {
             const int ent = sof + 0x10;
+            // 合并前基表已占用的 costume0 槽位（FreeSlotOnPage 语义）。
             QSet<QPair<int, int>> used;
             for (int i = 0; i < before; ++i) {
               const int e = ent + i * REC_SIZE;
@@ -1660,43 +1983,42 @@ Result compile(const QString& basePath, const QString& profile,
               used.insert(qMakePair(static_cast<int>(le32(b, e + PAGE_OFF)),
                                     static_cast<int>(le32(b, e + SLOT_OFF))));
             }
-            // 官方 CSP 合并：同一角色的多个形态共享 page/slot，
-            // CostumeIndex 从 0 递增；基表好产物 page7/slot13 的
-            // 9nrq00/hnrq00/cnrq00 就是 0/1/2。按 CSP_code(+0x00 字符串) 分组。
-            std::map<QByteArray, int> groupOfCode;
-            std::vector<int> groups;
-            for (int i = before; i < after; ++i) {
-              const int e = ent + i * REC_SIZE;
-              const QByteArray code = recordString(b, e, 0x00, REC_SIZE);
-              const auto it = groupOfCode.find(code);
-              if (it == groupOfCode.end()) {
-                const int gid = static_cast<int>(groupOfCode.size());
-                groupOfCode.emplace(code, gid);
-                groups.push_back(gid);
-              } else {
-                groups.push_back(it->second);
+
+            int page = -1, slot = -1;
+            if (!m.code.isAdd) {
+              // 官方 TitleViewModel.cs:2534-2555：replace 按 RemovedCSPCodes
+              // 在合并前基表里找回第一条匹配旧记录的 page/slot。
+              for (int i = 0; i < before; ++i) {
+                const int e = ent + i * REC_SIZE;
+                const QByteArray code = recordString(b, e, 0x00, REC_SIZE);
+                if (!code.isEmpty() && removedCodes.contains(code)) {
+                  page = static_cast<int>(le32(b, e + PAGE_OFF));
+                  slot = static_cast<int>(le32(b, e + SLOT_OFF));
+                  break;
+                }
               }
             }
-            std::vector<QPair<int, int>> groupSlot(groupOfCode.size());
-            std::vector<int> nextCostume(groupOfCode.size(), 0);
-            for (size_t g = 0; g < groupSlot.size(); ++g) {
-              int page = 0, slot = 0;
+            if (page < 0 || slot < 0) {
+              // ADD 或 replace 未找到旧槽：Page = 最大页, Slot = 第一个空槽。
+              // 官方 2605-2608：slot==25（满）则 page++、slot=1。
               if (!findFreeSelectSlot(used, page, slot)) {
-                // 理论上不会发生：基表每页最多 24 个 costume0 槽位。
-                page = 7;
-                slot = qMax(1, MAX_SLOT - static_cast<int>(groupSlot.size()) +
-                                   static_cast<int>(g));
+                int lastPage = 0;
+                for (const auto& p : used) lastPage = qMax(lastPage, p.first);
+                page = lastPage + 1;
+                slot = 1;
               }
-              groupSlot[g] = qMakePair(page, slot);
-              used.insert(groupSlot[g]);
             }
+
+            // 官方 TitleViewModel.cs:2545-2557 / 2610-2621：该 mod 的所有
+            // CSP 记录共享同一个 page/slot，CostumeIndex(+0x10) = i（本 mod
+            // 内序号，从 0 递增）。不再按 CSP_code 分组各占一个槽位。
             for (int i = before; i < after; ++i) {
-              const int g = groups.empty() ? 0 : groups[static_cast<size_t>(i - before)];
               const int e = ent + i * REC_SIZE;
-              putLE32(b, e + PAGE_OFF, static_cast<quint32>(groupSlot[g].first));
-              putLE32(b, e + SLOT_OFF, static_cast<quint32>(groupSlot[g].second));
-              putLE32(b, e + COSTUME_OFF,
-                      static_cast<quint32>(nextCostume[static_cast<size_t>(g)]++));
+              putLE32(b, e + PAGE_OFF, static_cast<quint32>(page));
+              putLE32(b, e + SLOT_OFF, static_cast<quint32>(slot));
+              // 官方 csp_entry.SaveInFile=true 只是 ConvertToFile 的写出过滤
+              // 标记，不对应 XFBIN 记录字段；记录已随 merge 写入，无需处理。
+              putLE32(b, e + COSTUME_OFF, static_cast<quint32>(i - before));
             }
             QFile o(dst);
             if (o.open(QIODevice::WriteOnly)) o.write(b);
@@ -1730,7 +2052,12 @@ Result compile(const QString& basePath, const QString& profile,
           ? mergeTable(cur[t], fp, dst, &err, -1, true, 0x00, cid)
           : mergeTable(cur[t], fp, dst, &err);
       if (added < 0) { r.errors.append(m.name + " " + t + ": " + err); continue; }
-      if (t == iconKey) iconAfter = tableCount(dst);
+      if (t == iconKey) {
+        iconAfter = tableCount(dst);
+        // 官方 2484-2486 / 3607-3609：只收本次并入且基表未有的 BaseIcon。
+        collectNewPlayerIconNames(dst, iconBefore, iconAfter, basePlayerIcons,
+                                  &gfxIconNames, &r.errors);
+      }
       if (needsCharField(t)) {
         QByteArray b;
         { QFile f(dst); f.open(QIODevice::ReadOnly); b = f.readAll(); }
@@ -1841,6 +2168,27 @@ Result compile(const QString& basePath, const QString& profile,
       }
     }
     iconBefore = iconAfter;
+  }
+
+  // 2.0.1.1 gfx 阶段：mod 图标已在循环内收集，最后追加 DefaultIcons，
+  // 再按已验证的四段算法生成 gfx 并写游戏根 data/ui/flash/OTHER。
+  const QString cpkAssetsStage = work + QStringLiteral("/cpk_assets");
+  gfxIconNames.append(stageDefaultIcons(tc, cpkAssetsStage, &r.errors));
+  const QString mergedSelectPath =
+      cur.count(QStringLiteral("characterSelectParam.xfbin"))
+          ? cur[QStringLiteral("characterSelectParam.xfbin")]
+          : (tc + QStringLiteral("/characterSelectParam.xfbin"));
+  const QByteArray charselGfx = patchedCharselGfx(tc, mergedSelectPath, &r.errors);
+  const QByteArray chariconGfx = patchedChariconGfx(tc, gfxIconNames, &r.errors);
+  if (gameRoot.isEmpty()) {
+    r.errors.append(QStringLiteral("gameRoot empty; gfx stage skipped"));
+  } else {
+    writeGameRootGfx(gameRoot, work,
+                     QStringLiteral("data/ui/flash/OTHER/charsel/charsel.gfx"),
+                     charselGfx, &r.errors);
+    writeGameRootGfx(gameRoot, work,
+                     QStringLiteral("data/ui/flash/OTHER/charicon_s/charicon_s.gfx"),
+                     chariconGfx, &r.errors);
   }
 
   // 组装 stage：只放 9 张官方覆盖表（与 NSC 官方 CPK 结构一致）。
@@ -2045,6 +2393,29 @@ Result compile(const QString& basePath, const QString& profile,
       } else {
         r.errors.append(QStringLiteral("baseline CPK template missing: ") +
                         QString::fromLatin1(f.name));
+      }
+    }
+  }
+
+  // 2.0.1.1 成功版的 cpk_assets.cpk 极简：只含 DefaultIcons 的
+  // data/ui/flash/OTHER/charicon_s/<name>_charicon_s.xfbin。
+  // 固定模板复制逻辑保持不动；若 stage 有图标，则用 stage 重新打包覆盖它。
+  {
+    QDirIterator di(cpkAssetsStage, QDir::Files, QDirIterator::Subdirectories);
+    if (di.hasNext()) {
+      const QString made = work + QStringLiteral("/cpk_assets_dynamic.cpk");
+      QString packErr3;
+      if (packCpk(yac, cpkAssetsStage, made, &packErr3)) {
+        const QString dst = api + QStringLiteral("/cpk_assets.cpk");
+        QFile::remove(dst);
+        if (!QFile::copy(made, dst)) {
+          r.errors.append(QStringLiteral("cpk_assets publish failed: ") + dst);
+        } else {
+          QString ie3;
+          if (!writeCpkInfo(dst, 32, &ie3)) r.errors.append(ie3);
+        }
+      } else {
+        r.errors.append(QStringLiteral("cpk_assets pack failed: ") + packErr3);
       }
     }
   }

@@ -283,7 +283,7 @@ QString NscInstaller::description() const
 
 MOBase::VersionInfo NscInstaller::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("4.5.1"));
+  return MOBase::VersionInfo(QStringLiteral("4.6.0"));
 }
 
 QList<MOBase::PluginSetting> NscInstaller::settings() const
@@ -654,7 +654,7 @@ void NscInstaller::runCompileBeforeRun()
     QDir().mkpath(staging);
     logLine(QStringLiteral("  step2.8 cpk compile: BEGIN (in-plugin native)"));
     const nsc::Cpk::Result cr =
-        nsc::Cpk::compile(base, profile, staging, backup);
+        nsc::Cpk::compile(base, profile, staging, backup, gameRootPath());
     logLine(QStringLiteral("  cpk native: ok=%1 add=%2 merged=%3 records=%4 "
                            "tables=%5 assets=%6 staging=%7")
                 .arg(cr.ok ? QStringLiteral("yes") : QStringLiteral("no"))
