@@ -1685,7 +1685,7 @@ static QMap<QByteArray, QByteArray> buildPspSuffixMap(const QString& basePath,
     QByteArray nw;
     do {
       ++idx;
-      nw = c + "_" + QByteArray::number(idx).rightJustified(6, QLatin1Char('0'));
+      nw = c + "_" + QByteArray::number(idx).rightJustified(6, '0');
     } while (baseCodes.contains(nw));
     baseCodes.insert(nw);
     map.insert(c, nw);
