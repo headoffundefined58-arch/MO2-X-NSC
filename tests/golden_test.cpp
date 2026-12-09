@@ -4,8 +4,8 @@
 //   ① base + frag 重建后与 21:24 官方好产物逐字节相同（4 个官方不透明校验字归一化）；
 //   ② 新 characode 能追加进 4 字节内联码表；
 //   ③ 选人表空位分配遵守 page[0,7] / slot[1,24]（好产物 page7/slot13 后应给 slot14）；
-//   ④ 探测字段表（fieldsKnown=false）能探出全部真实字符串字段，且重建后字符串不丢
-//      —— 黑屏回归根因：0.9 阈值漏掉 skillCustomizeParam 的 3/4 字段。
+//   ④ 多字符串字段表（skillCustomizeParam 13 字段）重建后字符串全保留、零悬空指针
+//      —— 黑屏回归根因：统计探测阈值漏掉低频字段，重建后其指针悬空。
 //
 // 用法：golden_test <fixture-dir>（默认取当前目录下的 tests/golden）
 
@@ -168,8 +168,8 @@ bool checkDetectedFields(const QString& dir, const QString& tmp)
 {
   const QString base = dir + QStringLiteral("/skillCustomizeParam.xfbin");
   const int count = nsc::Cpk::probeStringFieldCount(base);
-  if (count != 4) {
-    std::fprintf(stderr, "FAIL 4a detected fields = %d, expected 4\n", count);
+  if (count != 13) {
+    std::fprintf(stderr, "FAIL 4a string fields = %d, expected 13\n", count);
     return false;
   }
 
@@ -198,7 +198,31 @@ bool checkDetectedFields(const QString& dir, const QString& tmp)
       return false;
     }
   }
-  std::printf("PASS 4  detected-field table keeps all 4 skill strings\n");
+  // 关键：验证 13 个字段里每个非空指针都指向紧凑池内的可打印串。
+  // 旧实现只处理探测到的 1 个字段，其余 12 个字段指针悬空 -> 黑屏。
+  const int sof = 0x12c, rec = 0x1c8, n = static_cast<int>(le32(b, sof + 4));
+  const int ent = sof + 0x10;
+  const int poolStart = ent + n * rec;
+  const int poolEnd = b.size() - 20;
+  const int fields[] = {0x48, 0x58, 0x68, 0x78, 0x88, 0x98, 0xA8,
+                        0xC8, 0xD8, 0x168, 0x188, 0x198, 0x1B8};
+  int dangling = 0;
+  for (int i = 0; i < n; ++i) {
+    for (int fo : fields) {
+      const int e = ent + i * rec;
+      const quint32 off = le32(b, e + fo);
+      if (!off) continue;
+      const qint64 t = static_cast<qint64>(e) + fo + off;
+      if (t < poolStart || t >= poolEnd) { ++dangling; continue; }
+      const int z = b.indexOf('\0', static_cast<int>(t));
+      if (z < 0 || z >= poolEnd || z == t) { ++dangling; continue; }
+    }
+  }
+  if (dangling > 0) {
+    std::fprintf(stderr, "FAIL 4f %d dangling string pointers in rebuilt table\n", dangling);
+    return false;
+  }
+  std::printf("PASS 4  13-field table: all strings kept, 0 dangling pointers\n");
   return true;
 }
 

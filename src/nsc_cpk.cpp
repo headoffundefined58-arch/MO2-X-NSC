@@ -70,15 +70,20 @@ const std::map<QString, TableSpec>& specs()
       {"appearanceAnm.xfbin", {0x0A0, {0x08}, true, true}},
       {"costumeBreakParam.xfbin", {0x020, {0x08}, true, true}},
       {"costumeBreakColorParam.xfbin", {0x044, {}, true, true}},
-      {"skillCustomizeParam.xfbin", {0x1C8, {}, true, false}},
-      {"spSkillCustomizeParam.xfbin", {0x070, {}, true, false}},
+      // 以下 6 张表原为 fieldsKnown=false 靠 detectStringFields 统计探测，
+      // 但真实字段出现率差异极大（skillCustomizeParam 从 94% 到 5% 共 13 个
+      // 字段），任何单一阈值都会漏掉低频字段 -> 重建后这些字段指针悬空 ->
+      // 游戏读技能/图标数据越界黑屏。现按官方好产物逐字节反推硬编码全部字段。
+      // 字段 = 记录的 4 字节偏移；判据 = 指向池内可打印 NUL 结尾串。
+      {"skillCustomizeParam.xfbin", {0x1C8, {0x48, 0x58, 0x68, 0x78, 0x88, 0x98, 0xA8, 0xC8, 0xD8, 0x168, 0x188, 0x198, 0x1B8}, true, true}},
+      {"spSkillCustomizeParam.xfbin", {0x070, {0x30, 0x40, 0x50}, true, true}},
       {"skillIndexSettingParam.xfbin", {0x00C, {}, false, true}},
       {"supportActionParam.xfbin", {0x018, {}, false, true}},
       {"supportSkillRecoverySpeedParam.xfbin", {0x024, {}, false, true}},
-      {"spTypeSupportParam.xfbin", {0x0B0, {}, true, false}},
-      {"playerDoubleEffectParam.xfbin", {0x078, {}, true, false}},
-      {"player_icon.xfbin", {0x028, {}, true, false}},
-      {"awakeAura.xfbin", {0x048, {}, true, false}},
+      {"spTypeSupportParam.xfbin", {0x0B0, {0x60, 0x88}, true, true}},
+      {"playerDoubleEffectParam.xfbin", {0x078, {0x08, 0x20, 0x28}, true, true}},
+      {"player_icon.xfbin", {0x028, {0x08, 0x10, 0x18, 0x20}, true, true}},
+      {"awakeAura.xfbin", {0x048, {0x00, 0x10, 0x18, 0x28}, true, true}},
   };
   return s;
 }
@@ -284,7 +289,9 @@ QSet<quint32> sizeTargets(const QByteArray& base, int n, int rec, int poolLen)
 // 元数据，golden test 对它们做归一化后要求全字节相等。
 struct Rec {
   QByteArray raw;
-  QByteArray str[N_STR];
+  // 动态长度：skillCustomizeParam 有 13 个字符串字段，超过旧的 N_STR=6 上限。
+  // 固定数组会截断低频字段 -> 重建后指针悬空 -> 黑屏。
+  std::vector<QByteArray> str;
 };
 
 bool deserializeRecords(const QByteArray& d, int sof, int n, int rec,
@@ -307,7 +314,8 @@ bool deserializeRecords(const QByteArray& d, int sof, int n, int rec,
     }
     Rec r;
     r.raw = d.mid(e, rec);
-    for (size_t k = 0; k < sfields.size() && k < N_STR; ++k) {
+    r.str.resize(sfields.size());
+    for (size_t k = 0; k < sfields.size(); ++k) {
       const int fo = sfields[k];
       if (fo < 0 || fo + 4 > rec) continue;
       const quint32 off = le32(r.raw, fo);
@@ -385,7 +393,7 @@ bool rebuildTable(const QByteArray& base, const QByteArray& frag,
   std::vector<std::vector<qint64>> rel(newN, std::vector<qint64>(sfields.size(), -1));
   for (int i = 0; i < newN; ++i) {
     const Rec& r = merged[static_cast<size_t>(i)];
-    for (size_t k = 0; k < sfields.size() && k < N_STR; ++k) {
+    for (size_t k = 0; k < sfields.size(); ++k) {
       if (r.str[k].isEmpty()) continue;
       rel[static_cast<size_t>(i)][k] = pool.size();
       pool.append(r.str[k]);
@@ -857,9 +865,10 @@ int probeStringFieldCount(const QString& tablePath)
   const int sof = locateSof(d, &ver, &n);
   if (sof < 0 || n <= 0) return 0;
   const auto it = specs().find(QFileInfo(tablePath).fileName());
-  const int rec = (it == specs().end()) ? 0 : it->second.rec;
-  if (rec <= 0) return 0;
-  return static_cast<int>(detectStringFields(d, sof, n, rec).size());
+  if (it == specs().end()) return 0;
+  const TableSpec& spec = it->second;
+  if (spec.fieldsKnown) return static_cast<int>(spec.strFields.size());
+  return static_cast<int>(detectStringFields(d, sof, n, spec.rec).size());
 }
 
 /// 把 Qt 资源里的文件释放到磁盘（幂等，已存在且大小相同则跳过）。
