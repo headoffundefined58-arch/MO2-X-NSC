@@ -1198,13 +1198,20 @@ static bool mergeDuelPlayerParam(const QString& basePath, const QString& fragPat
     return d.mid(o, e - o);
   };
 
-  constexpr int STRIDE = 808, DATA = 780;
+  constexpr int STRIDE = 808, DATA = 780, PAD = STRIDE - DATA;
   const int bSof = 68 + static_cast<int>(be(b, 0x10));
   const int fSof = 68 + static_cast<int>(be(f, 0x10));
   const int bn = static_cast<int>(be(b, 0x24)) - 1;
   const int fn = static_cast<int>(be(f, 0x24)) - 1;
+  // 官方表里最后一条记录只有 780 字节（没有 28 字节步进填充）；
+  // mod 碎片通常就只有 1 条短记录。旧校验按整 808 步长算会误报
+  // "duel layout OOB"，导致模型记录从未并入 -> 选人只有描边。
+  const qint64 bNeed = static_cast<qint64>(bSof) +
+      static_cast<qint64>(bn) * STRIDE - (bn > 0 ? PAD : 0);
+  const qint64 fNeed = static_cast<qint64>(fSof) +
+      static_cast<qint64>(fn) * STRIDE - (fn > 0 ? PAD : 0);
   if (bn < 0 || fn < 0 || bSof < 0 || fSof < 0 ||
-      bSof + bn * STRIDE > b.size() || fSof + fn * STRIDE > f.size()) {
+      bNeed > b.size() || fNeed > f.size()) {
     *err = "duel layout OOB"; return false;
   }
 
@@ -1465,13 +1472,57 @@ Result compile(const QString& basePath, const QString& profile,
         QDir().mkpath(QFileInfo(dst).absolutePath());
         const int before = tableCount(cur[t]);
         QString err;
-        // 官方 replace_character：码已在基表里时先删旧 PSP 记录再插入，
-        // 不能无条件追加，否则同角色两套 PSP_ID 会让战斗初始化取错记录。
-        const int added = m.code.isAdd
-            ? mergeTable(cur[t], fp, dst, &err, 0x10)
-            : mergeTable(cur[t], fp, dst, &err, 0x10, true, 0x04, cid);
+        // 官方产物里 PSP_code 全局唯一。碎片里的 CharacodeID(+0x04) 常常
+        // 是作者旧版表的值（如 9nrq=278，基表=281），用它做 replace 键
+        // 删不掉旧行 → 同角色两套 PSP 记录 → 选人后遍历越界崩溃。
+        // 按 PSP_code(+0x10) 判重：基表已有就整表保留，不追加、不改写。
+        auto pspCodeAt = [](const QByteArray& d, int e) -> QByteArray {
+          const quint32 off = le32(d, e + 0x10);
+          if (!off || e + 0x10 + off >= d.size()) return QByteArray();
+          return stringAt(d, static_cast<int>(e + 0x10 + off));
+        };
+        auto normPsp = [](QByteArray s) {
+          if (s.endsWith("_000001")) s.chop(7);
+          return s;
+        };
+        bool codeAlreadyInBase = false;
+        {
+          QByteArray baseData, fragData;
+          { QFile f(cur[t]); if (f.open(QIODevice::ReadOnly)) baseData = f.readAll(); }
+          { QFile f(fp);   if (f.open(QIODevice::ReadOnly)) fragData = f.readAll(); }
+          const int bs = locateSof(baseData, nullptr, nullptr);
+          const int fs = locateSof(fragData, nullptr, nullptr);
+          QSet<QByteArray> baseCodes;
+          if (bs >= 0) {
+            for (int i = 0; i < before; ++i) {
+              const QByteArray c = normPsp(pspCodeAt(baseData, bs + 0x10 + i * 0x40));
+              if (!c.isEmpty()) baseCodes.insert(c);
+            }
+          }
+          if (fs >= 0) {
+            const int fragN = tableCount(fp);
+            for (int i = 0; i < fragN; ++i) {
+              const QByteArray c = normPsp(pspCodeAt(fragData, fs + 0x10 + i * 0x40));
+              if (!c.isEmpty() && baseCodes.contains(c)) { codeAlreadyInBase = true; break; }
+            }
+          }
+        }
+        int added = 0;
+        if (codeAlreadyInBase) {
+          // 基表记录已覆盖该角色；保留基表原样，避免重复 PSP_ID。
+          QByteArray keep;
+          { QFile f(cur[t]); if (f.open(QIODevice::ReadOnly)) keep = f.readAll(); }
+          QFile o(dst);
+          if (o.open(QIODevice::WriteOnly)) o.write(keep);
+          cur[t] = dst;
+          r.fragmentsMerged++;
+        } else if (m.code.isAdd) {
+          added = mergeTable(cur[t], fp, dst, &err, 0x10);
+        } else {
+          added = mergeTable(cur[t], fp, dst, &err, 0x10, true, 0x04, cid);
+        }
         if (added < 0) { r.errors.append(m.name + " psp: " + err); }
-        else {
+        else if (!codeAlreadyInBase) {
           // 修正 PSP 字段
           QByteArray b;
           { QFile f(dst); f.open(QIODevice::ReadOnly); b = f.readAll(); }
@@ -1491,7 +1542,6 @@ Result compile(const QString& basePath, const QString& profile,
               }
             }
           }
-          const int first = maxId + 1;
           int sof = locateSof(b, nullptr, nullptr);
           if (sof >= 0) {
             const int ent = sof + 0x10;
@@ -1506,14 +1556,14 @@ Result compile(const QString& basePath, const QString& profile,
               pspIds.push_back(pid);
               putI32(b, e + 0x00, pid);
               putI32(b, e + 0x04, cid);
-              // 原版加服装：碎片的 CostumeID(+0x08) 和 MainPSP_ID(+0x34)
-              // 是作者写好的正确值（2tnd: 1 / 54），必须保留。
-              // 早期错误地把 +0x34 改成新 PSP_ID → 游戏找不到主 PSP → 服装不显示。
-              // 只有 ADD 新忍者才需要重设这些字段（其碎片值通常是 -1）。
+              // 官方产物对照：所有 ADD 新忍者（8tnr_lx / 9nrq / hnrq / cnrq）
+              // 的 MainPSP_ID(+0x34) 都保持 -1；只有原版加服装（2tnd: 54）
+              // 才是作者写好的主 PSP 索引。
+              // 曾经把 ADD 的 -1 改成自身 PSP_ID，游戏按该索引回查 PSP
+              // 时读到错误记录，选人后 0xC0000005（模块偏移 0x955937）。
               if (m.code.isAdd) {
                 putI32(b, e + 0x30, -1);
-                const qint32 main = static_cast<qint32>(le32(b, e + 0x34));
-                if (main == -1) putI32(b, e + 0x34, first);
+                putI32(b, e + 0x34, -1);
               }
             }
             QFile o(dst);
