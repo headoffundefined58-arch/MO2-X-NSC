@@ -356,7 +356,11 @@ bool rebuildTable(const QByteArray& base, const QByteArray& frag,
   std::vector<int> sfields = spec.fieldsKnown ? spec.strFields
                                              : detectStringFields(base, bsof, bn, rec);
   std::sort(sfields.begin(), sfields.end());
-  if (sfields.empty()) {
+  // 纯数值表（costumeBreakColorParam / skillIndexSettingParam /
+  // supportActionParam / supportSkillRecoverySpeedParam）本来就没有字符串
+  // 字段：空字段集是合法定义，不能当成探测失败。仍要做整表重建，否则
+  // 这些表的新记录不会被并进去，与官方编译产物不一致。
+  if (sfields.empty() && !spec.fieldsKnown) {
     if (err) *err = "no string fields resolved";
     return false;
   }
