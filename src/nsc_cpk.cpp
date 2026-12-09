@@ -137,6 +137,7 @@ const std::vector<QString>& mergeTableNames()
       "costumeBreakColorParam.xfbin",
       "costumeBreakParam.xfbin",
       "appearanceAnm.xfbin",
+      "awakeAura.xfbin",
       "afterAttachObject.xfbin",
       "playerDoubleEffectParam.xfbin",
       "player_icon.xfbin",
@@ -340,7 +341,8 @@ bool deserializeRecords(const QByteArray& d, int sof, int n, int rec,
 
 bool rebuildTable(const QByteArray& base, const QByteArray& frag,
                   const TableSpec& spec, int suffixField,
-                  QByteArray* out, int* added, QString* err)
+                  QByteArray* out, int* added, QString* err,
+                  bool replace = false, int keyField = -1, qint32 keyValue = 0)
 {
   int bver = 0, bn = 0, fver = 0, fn = 0;
   const int bsof = locateSof(base, &bver, &bn);
@@ -383,6 +385,15 @@ bool rebuildTable(const QByteArray& base, const QByteArray& frag,
   }
 
   std::vector<Rec> merged = baseRecs;
+  // 官方 replace_character 分支：先按关联键删掉基表中该角色的旧记录，
+  // 再把 mod 的记录插进去。此前我们不分 ADD/replace 一律追加，导致
+  // playerSettingParam / 技能表出现同角色多条记录 -> 战斗初始化崩溃。
+  if (replace && keyField >= 0) {
+    const auto sameKey = [&](const Rec& r) {
+      return static_cast<qint32>(le32(r.raw, keyField)) == keyValue;
+    };
+    merged.erase(std::remove_if(merged.begin(), merged.end(), sameKey), merged.end());
+  }
   merged.insert(merged.end(), fragRecs.begin(), fragRecs.end());
   const int newN = static_cast<int>(merged.size());
   const int newEntries = bsof + RECORDS_REL;
@@ -449,12 +460,14 @@ bool rebuildTable(const QByteArray& base, const QByteArray& frag,
     putBE32(result, o, (v & 0xFF000000u) | static_cast<quint32>(nv64));
   }
   *out = std::move(result);
-  *added = fn;
+  // 统一用「最终记录数 - 基表记录数」表达净增量；replace 分支可能为 0 或负数。
+  *added = newN - bn;
   return true;
 }
 
 int mergeTable(const QString& path, const QString& fragPath, const QString& outPath,
-               QString* err, int suffixField = -1)
+               QString* err, int suffixField = -1,
+               bool replace = false, int keyField = -1, qint32 keyValue = 0)
 {
   QByteArray base, frag;
   {
@@ -471,7 +484,8 @@ int mergeTable(const QString& path, const QString& fragPath, const QString& outP
   if (it == specs().end()) { *err = "no spec: " + QFileInfo(path).fileName(); return -1; }
   QByteArray out;
   int added = 0;
-  if (!rebuildTable(base, frag, it->second, suffixField, &out, &added, err)) return -1;
+  if (!rebuildTable(base, frag, it->second, suffixField, &out, &added, err,
+                    replace, keyField, keyValue)) return -1;
   QFile fo(outPath);
   if (!fo.open(QIODevice::WriteOnly)) { *err = "write failed: " + outPath; return -1; }
   fo.write(out);
@@ -1223,7 +1237,11 @@ Result compile(const QString& basePath, const QString& profile,
         QDir().mkpath(QFileInfo(dst).absolutePath());
         const int before = tableCount(cur[t]);
         QString err;
-        const int added = mergeTable(cur[t], fp, dst, &err, 0x10);
+        // 官方 replace_character：码已在基表里时先删旧 PSP 记录再插入，
+        // 不能无条件追加，否则同角色两套 PSP_ID 会让战斗初始化取错记录。
+        const int added = m.code.isAdd
+            ? mergeTable(cur[t], fp, dst, &err, 0x10)
+            : mergeTable(cur[t], fp, dst, &err, 0x10, true, 0x04, cid);
         if (added < 0) { r.errors.append(m.name + " psp: " + err); }
         else {
           // 修正 PSP 字段
@@ -1250,9 +1268,13 @@ Result compile(const QString& basePath, const QString& profile,
           if (sof >= 0) {
             const int ent = sof + 0x10;
             const int after = tableCount(dst);
-            for (int i = before; i < after; ++i) {
+            // replace 分支会删掉旧记录，净增量不是碎片记录数，
+            // 必须按「末尾 fragN 条」定位新插入的记录。
+            const int fragN = tableCount(fp);
+            const int start = qMax(0, after - fragN);
+            for (int i = start; i < after; ++i) {
               const int e = ent + i * 0x40;
-              const qint32 pid = maxId + 1 + (i - before);
+              const qint32 pid = maxId + 1 + (i - start);
               pspIds.push_back(pid);
               putI32(b, e + 0x00, pid);
               putI32(b, e + 0x04, cid);
@@ -1326,6 +1348,9 @@ Result compile(const QString& basePath, const QString& profile,
       const QString t = QStringLiteral("characterSelectParam.xfbin");
       const QString fp = m.frag + QStringLiteral("/") + fragSub(t) + QStringLiteral("/") + t;
       if (QFileInfo::exists(fp)) {
+        // replace 型角色的 CSP_code 会与基表旧记录冲突；官方是「删旧行+插新行」，
+        // 我们没有 PSP->CSP 全量映射前先保留基表槽位，避免重复选人条目导致点选崩溃。
+        if (!m.code.isAdd) continue;
         ++seq;
         const QString dst = rosterWork + QStringLiteral("/s") +
                             QString::number(seq, 10).rightJustified(3, QLatin1Char('0')) +
@@ -1404,17 +1429,22 @@ Result compile(const QString& basePath, const QString& profile,
                           QStringLiteral("/") + t;
       QDir().mkpath(QFileInfo(dst).absolutePath());
       QString err;
-      const int added = mergeTable(cur[t], fp, dst, &err);
+      // replace 型角色：按 CharacodeID 删旧再插新，保持同角色只有一条记录。
+      // ADD 型仍走纯追加，与官方 ADD 分支一致。
+      const int added = (!m.code.isAdd && needsCharField(t))
+          ? mergeTable(cur[t], fp, dst, &err, -1, true, 0x00, cid)
+          : mergeTable(cur[t], fp, dst, &err);
       if (added < 0) { r.errors.append(m.name + " " + t + ": " + err); continue; }
       if (needsCharField(t)) {
         QByteArray b;
         { QFile f(dst); f.open(QIODevice::ReadOnly); b = f.readAll(); }
         const int sof = locateSof(b, nullptr, nullptr);
-        const int before = tableCount(cur[t]);
         const int after = tableCount(dst);
+        const int fragN = tableCount(fp);
         const int rec = specs().at(t).rec;
         if (sof >= 0) {
-          for (int i = before; i < after; ++i)
+          const int start = qMax(0, after - fragN);
+          for (int i = start; i < after; ++i)
             putI32(b, sof + 0x10 + i * rec + 0x00, cid);
           QFile o(dst);
           if (o.open(QIODevice::WriteOnly)) o.write(b);
