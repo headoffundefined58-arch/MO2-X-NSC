@@ -770,12 +770,14 @@ bool packCpk(const QString& yac, const QString& stage, const QString& cpk,
     *err = "ShellExecute failed: " + QString::number(reinterpret_cast<quintptr>(ret));
     return false;
   }
-  // 等待 <stage>.cpk 出现且稳定
-  for (int i = 0; i < 360; ++i) {
-    if (QFileInfo::exists(generated) && QFileInfo(generated).size() > 0) {
-      QThread::msleep(200);
-      break;
-    }
+  // 等待 <stage>.cpk 出现且「大小连续两次采样不变」——272 MB 资源 CPK 写盘
+  // 需要时间；只睡 200ms 会在 YACpkTool 还没写完时就把半成品复制走，
+  // 结果 staging 里只剩 .info、没有 cpk 本体。
+  qint64 lastSize = -1;
+  for (int i = 0; i < 720; ++i) {
+    const qint64 sz = QFileInfo::exists(generated) ? QFileInfo(generated).size() : 0;
+    if (sz > 0 && sz == lastSize) break;
+    lastSize = sz;
     QThread::msleep(500);
   }
 #else
@@ -1593,7 +1595,9 @@ Result compile(const QString& basePath, const QString& profile,
     if (packCpk(yac, assetStage, assetCpk, &packErr2)) {
       const QString dst = api + QStringLiteral("/data_win32_modmanager.cpk");
       QFile::remove(dst);
-      QFile::copy(assetCpk, dst);
+      if (!QFile::copy(assetCpk, dst)) {
+        r.errors.append(QStringLiteral("asset CPK publish failed: ") + dst);
+      }
       QString ie;
       if (!writeCpkInfo(dst, 33, &ie)) r.errors.append(ie);
     } else {
@@ -1612,7 +1616,9 @@ Result compile(const QString& basePath, const QString& profile,
 
   const QString paramDst = api + QStringLiteral("/param_files.cpk");
   if (QFileInfo::exists(paramDst)) QFile::remove(paramDst);
-  QFile::copy(cpk, paramDst);
+  if (!QFile::copy(cpk, paramDst)) {
+    r.errors.append(QStringLiteral("param CPK publish failed: ") + paramDst);
+  }
   QString ie;
   if (!writeCpkInfo(paramDst, 34, &ie)) r.errors.append(ie);
   r.cpkPath = paramDst;
