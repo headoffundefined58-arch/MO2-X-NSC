@@ -350,7 +350,9 @@ bool rebuildTable(const QByteArray& base, const QByteArray& frag,
     return false;
   }
   const int rec = spec.rec;
-  const int tailLen = spec.hasPool ? TAIL : 0;
+  // 所有官方表（包括无字符串池的纯数值表）末尾都有 20 字节固定 trailer。
+  // 之前 hasPool=false 时按 0 处理，重建后文件短 20 字节 -> 引擎读越界崩溃。
+  const int tailLen = TAIL;
   const int bPoolEnd = base.size() - tailLen;
   const int fPoolEnd = frag.size() - tailLen;
   std::vector<int> sfields = spec.fieldsKnown ? spec.strFields
