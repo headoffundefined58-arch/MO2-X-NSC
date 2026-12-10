@@ -1,15 +1,18 @@
 #include "nsc_gallery.h"
 
 #include <QCoreApplication>
-#include <QDateTime>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QFont>
+#include <QFontDatabase>
+#include <QFontMetrics>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPixmap>
+#include <QPropertyAnimation>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QTimer>
@@ -26,8 +29,7 @@ constexpr int kCardWidth = 356;
 constexpr int kCardHeight = 128;
 constexpr int kCoverSide = 108;
 
-/// modlist.txt 里以 '+' 开头的行 = 已启用。返回顺序即 MO2 的优先级顺序
-/// （文件第一行优先级最高）。
+/// modlist.txt 里以 '+' 开头的行 = 已启用。返回顺序即 MO2 优先级。
 QStringList enabledMods(const QString& modlistPath)
 {
   QStringList out;
@@ -67,7 +69,6 @@ QString findCover(const QString& modDir)
       return p;
     }
   }
-  // 部分作者把图放在包内一级子目录里
   const QFileInfoList subs =
       QDir(modDir).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
   for (const QFileInfo& s : subs) {
@@ -82,8 +83,8 @@ QString findCover(const QString& modDir)
   return QString();
 }
 
-/// 复制到缓存，确认落盘且大小一致后再删原件。失败则保留原件。
-/// deleteSource=false 时只复制（thumbnail.png 要给 MO2 的模组列表用）。
+/// 复制核验后删原件 = 移动。deleteSource=false 时只复制（thumbnail 给 MO2 列表用）。
+/// 全程按字节搬运，不做任何图像重建/压缩/重编码。
 bool takeOver(const QString& src, const QString& dst, bool deleteSource)
 {
   const QFileInfo si(src);
@@ -107,12 +108,22 @@ bool takeOver(const QString& src, const QString& dst, bool deleteSource)
   return true;
 }
 
-/// 把模组根目录的封面 / mod_config.ini 收进缓存目录。
-/// 返回缓存目录路径（可能为空目录）。
+/// 把模组自带的 png（封面 + Screenshots 多图）与 mod_config.ini 搬进 cache。
+/// 不重建任何 png，只是从模组目录移动过来。返回 cache 目录。
 QString harvestMod(const QString& modDir, const QString& cacheRoot)
 {
-  const QString cacheDir = cacheRoot + QLatin1Char('/') + sanitizeKey(QFileInfo(modDir).fileName());
+  const QString cacheDir =
+      cacheRoot + QLatin1Char('/') + sanitizeKey(QFileInfo(modDir).fileName());
+  QDir().mkpath(cacheDir);
 
+  // mod_config.ini：移动到 cache，画廊与元数据读取都从 cache 走。
+  const QString iniSrc = modDir + QStringLiteral("/mod_config.ini");
+  takeOver(iniSrc, cacheDir + QStringLiteral("/mod_config.ini"), true);
+
+  const QString photoDir = cacheDir + QStringLiteral("/photos");
+  QDir().mkpath(photoDir);
+
+  // 封面：mod_icon.png 属于自带预览图 → 移动；thumbnail.png 是 MO2 列表图标 → 只复制。
   QString coverSrc;
   bool coverFromIcon = false;
   const QString icon = modDir + QStringLiteral("/mod_icon.png");
@@ -125,35 +136,112 @@ QString harvestMod(const QString& modDir, const QString& cacheRoot)
       coverSrc = thumb;
     }
   }
-
-  const QString iniSrc = modDir + QStringLiteral("/mod_config.ini");
-  if (coverSrc.isEmpty() && !QFileInfo::exists(iniSrc)) {
-    return cacheDir;
-  }
-  QDir().mkpath(cacheDir);
-
   if (!coverSrc.isEmpty()) {
-    // thumbnail.png 是 MO2 模组列表的图标，只复制不删；mod_icon.png 属于模组自带的预览图，搬走。
-    takeOver(coverSrc, cacheDir + QStringLiteral("/cover.png"), coverFromIcon);
+    takeOver(coverSrc, photoDir + QStringLiteral("/000_cover.png"), coverFromIcon);
   }
-  takeOver(iniSrc, cacheDir + QStringLiteral("/mod_config.ini"), true);
+
+  // Screenshots/ 里的多张展示图：逐张移动到 cache，供轮播。
+  const QDir shots(modDir + QStringLiteral("/Screenshots"));
+  if (shots.exists()) {
+    const QFileInfoList imgs = shots.entryInfoList(
+        QStringList{QStringLiteral("*.png")}, QDir::Files, QDir::Name);
+    int i = 1;
+    for (const QFileInfo& fi : imgs) {
+      const QString dst = photoDir + QLatin1Char('/') +
+                          QString::number(i).rightJustified(3, QLatin1Char('0')) +
+                          QStringLiteral(".png");
+      takeOver(fi.absoluteFilePath(), dst, true);
+      ++i;
+    }
+  }
   return cacheDir;
 }
 
-QString elide(const QString& text, int maxChars)
+QStringList photosIn(const QString& cacheDir)
+{
+  QStringList out;
+  const QDir d(cacheDir + QStringLiteral("/photos"));
+  if (!d.exists()) {
+    return out;
+  }
+  const QFileInfoList imgs = d.entryInfoList(
+      QStringList{QStringLiteral("*.png")}, QDir::Files, QDir::Name);
+  for (const QFileInfo& fi : imgs) {
+    out.append(fi.absoluteFilePath());
+  }
+  return out;
+}
+
+QFont cjkFont(const QFont& base)
+{
+  QFont f = base;
+  static const QStringList families{
+      QStringLiteral("Microsoft YaHei"), QStringLiteral("微软雅黑"),
+      QStringLiteral("Microsoft JhengHei"), QStringLiteral("SimSun"),
+      QStringLiteral("Noto Sans CJK SC"), QStringLiteral("Yu Gothic")};
+  for (const QString& fam : families) {
+    if (QFontDatabase::hasFamily(fam)) {
+      f.setFamily(fam);
+      break;
+    }
+  }
+  return f;
+}
+
+/// 按“中文字宽”为单位的像素省略，避免按字符数截断造成多语言乱码/方块。
+QString elide(const QString& text, int cjkChars, const QFont& font)
 {
   QString t = text;
   t.replace(QLatin1Char('\r'), QLatin1Char(' '));
   t.replace(QLatin1Char('\n'), QLatin1Char(' '));
   t = t.simplified();
-  if (t.size() > maxChars) {
-    t = t.left(maxChars) + QStringLiteral("…");
-  }
-  return t;
+  const QFontMetrics fm(font);
+  const int maxPx = cjkChars * std::max(1, fm.horizontalAdvance(QStringLiteral("中")));
+  return fm.elidedText(t, Qt::ElideRight, maxPx);
 }
 
-/// 单张卡片（横向）：封面在左，名称/作者版本/介绍在右。
-QWidget* buildCard(const QString& folderName, const QString& coverPath,
+/// 多照片淡入淡出轮播：每 3 秒淡出→换图→淡入。定时器与动画都挂在 img 上随卡片销毁。
+void attachCarousel(QLabel* img, const QStringList& photos)
+{
+  if (photos.size() < 2) {
+    return;
+  }
+  img->setProperty("photoIdx", 0);
+  auto* timer = new QTimer(img);
+  timer->setInterval(3000);
+  QObject::connect(timer, &QTimer::timeout, img, [img, photos]() {
+    int idx = img->property("photoIdx").toInt();
+    idx = (idx + 1) % photos.size();
+    img->setProperty("photoIdx", idx);
+
+    auto* fadeOut = new QPropertyAnimation(img, "windowOpacity");
+    fadeOut->setDuration(350);
+    fadeOut->setStartValue(1.0);
+    fadeOut->setEndValue(0.0);
+    QObject::connect(fadeOut, &QPropertyAnimation::finished, img,
+                     [img, photos, idx, fadeOut]() {
+                       const QPixmap pix(photos.at(idx));
+                       if (!pix.isNull()) {
+                         img->setPixmap(pix.scaled(kCoverSide, kCoverSide,
+                                                   Qt::KeepAspectRatio,
+                                                   Qt::SmoothTransformation));
+                       }
+                       fadeOut->deleteLater();
+                       auto* fadeIn = new QPropertyAnimation(img, "windowOpacity");
+                       fadeIn->setDuration(350);
+                       fadeIn->setStartValue(0.0);
+                       fadeIn->setEndValue(1.0);
+                       QObject::connect(fadeIn, &QPropertyAnimation::finished,
+                                        fadeIn, &QObject::deleteLater);
+                       fadeIn->start();
+                     });
+    fadeOut->start();
+  });
+  timer->start();
+}
+
+/// 单张卡片（横向）：封面在左（多图轮播），名称/作者版本/介绍在右。
+QWidget* buildCard(const QString& folderName, const QStringList& photos,
                    const nsc::ModInfo& info)
 {
   auto* card = new QFrame();
@@ -166,17 +254,17 @@ QWidget* buildCard(const QString& folderName, const QString& coverPath,
   h->setContentsMargins(8, 8, 8, 8);
   h->setSpacing(9);
 
-  if (!coverPath.isEmpty()) {
-    QPixmap pix(coverPath);
-    if (!pix.isNull()) {
+  if (!photos.isEmpty()) {
+    const QPixmap first(photos.first());
+    if (!first.isNull()) {
       auto* img = new QLabel();
       img->setFixedSize(kCoverSide, kCoverSide);
       img->setAlignment(Qt::AlignCenter);
-      img->setPixmap(pix.scaled(kCoverSide, kCoverSide, Qt::KeepAspectRatio,
-                                Qt::SmoothTransformation));
-      img->setStyleSheet(
-          QStringLiteral("background:#f2f5f9;border-radius:6px;"));
+      img->setPixmap(first.scaled(kCoverSide, kCoverSide, Qt::KeepAspectRatio,
+                                  Qt::SmoothTransformation));
+      img->setStyleSheet(QStringLiteral("background:#f2f5f9;border-radius:6px;"));
       h->addWidget(img, 0, Qt::AlignTop);
+      attachCarousel(img, photos);
     }
   }
 
@@ -184,11 +272,13 @@ QWidget* buildCard(const QString& folderName, const QString& coverPath,
   col->setContentsMargins(0, 0, 0, 0);
   col->setSpacing(3);
 
-  auto* name = new QLabel(elide(info.name.isEmpty() ? folderName : info.name, 40));
-  QFont f = name->font();
-  f.setPointSizeF(f.pointSizeF() + 1.0);
-  f.setBold(true);
-  name->setFont(f);
+  auto* name = new QLabel();
+  name->setFont(cjkFont(name->font()));
+  QFont nf = name->font();
+  nf.setPointSizeF(nf.pointSizeF() + 1.0);
+  nf.setBold(true);
+  name->setFont(nf);
+  name->setText(elide(info.name.isEmpty() ? folderName : info.name, 40, name->font()));
   name->setStyleSheet(QStringLiteral("color:#1f3b57;"));
   col->addWidget(name);
 
@@ -203,16 +293,20 @@ QWidget* buildCard(const QString& folderName, const QString& coverPath,
     parts << info.lastUpdate;
   }
   if (!parts.isEmpty()) {
-    auto* meta = new QLabel(elide(parts.join(QStringLiteral("  ·  ")), 44));
+    auto* meta = new QLabel();
+    meta->setFont(cjkFont(meta->font()));
+    meta->setText(elide(parts.join(QStringLiteral("  ·  ")), 44, meta->font()));
     meta->setStyleSheet(
         QStringLiteral("color:#2a6fa8;font-weight:bold;font-size:8.5pt;"));
     col->addWidget(meta);
   }
 
-  auto* desc = new QLabel(elide(info.description.isEmpty()
-                                    ? QStringLiteral("（该模组未附介绍）")
-                                    : info.description,
-                                120));
+  auto* desc = new QLabel();
+  desc->setFont(cjkFont(desc->font()));
+  desc->setText(elide(info.description.isEmpty()
+                          ? QStringLiteral("（该模组未附介绍）")
+                          : info.description,
+                      120, desc->font()));
   desc->setWordWrap(true);
   desc->setAlignment(Qt::AlignTop | Qt::AlignLeft);
   desc->setStyleSheet(QStringLiteral("color:#4a5563;font-size:8.5pt;"));
@@ -240,6 +334,7 @@ NscGalleryPanel::NscGalleryPanel(MOBase::IOrganizer* organizer, QWidget* parent)
   head->setSpacing(8);
 
   auto* title = new QLabel(QStringLiteral("NSC 模组画廊"));
+  title->setFont(cjkFont(title->font()));
   QFont tf = title->font();
   tf.setBold(true);
   title->setFont(tf);
@@ -247,6 +342,7 @@ NscGalleryPanel::NscGalleryPanel(MOBase::IOrganizer* organizer, QWidget* parent)
   head->addWidget(title);
 
   m_summary = new QLabel();
+  m_summary->setFont(cjkFont(m_summary->font()));
   m_summary->setStyleSheet(QStringLiteral("color:#7b8794;font-size:8.5pt;"));
   head->addWidget(m_summary);
 
@@ -270,7 +366,6 @@ NscGalleryPanel::NscGalleryPanel(MOBase::IOrganizer* organizer, QWidget* parent)
   m_row->setContentsMargins(2, 2, 2, 2);
   m_row->setSpacing(8);
 
-  // 容器只建一次：refresh() 只重建卡片，避免布局随旧 widget 一起被销毁。
   auto* container = new QWidget();
   container->setStyleSheet(QStringLiteral("background:transparent;"));
   container->setLayout(m_row);
@@ -278,7 +373,6 @@ NscGalleryPanel::NscGalleryPanel(MOBase::IOrganizer* organizer, QWidget* parent)
 
   connect(refreshBtn, &QPushButton::clicked, this, &NscGalleryPanel::refresh);
 
-  // 轮询 modlist.txt 的 mtime，模组启用/排序变化后自动刷新。
   m_timer = new QTimer(this);
   m_timer->setInterval(2500);
   connect(m_timer, &QTimer::timeout, this, &NscGalleryPanel::tick);
@@ -331,7 +425,6 @@ void NscGalleryPanel::refresh()
                     ? QString::number(ml.lastModified().toMSecsSinceEpoch())
                     : QStringLiteral("<missing>");
 
-  // 清空旧卡片
   while (QLayoutItem* item = m_row->takeAt(0)) {
     if (QWidget* w = item->widget()) {
       w->deleteLater();
@@ -350,7 +443,7 @@ void NscGalleryPanel::refresh()
     if (!QFileInfo(modDir).isDir()) {
       continue;
     }
-    // 先把封面与 mod_config.ini 收进缓存（然后删掉模组里的原件），再读元数据。
+    // 把模组自带的 png/ini 搬进 cache（不重建），再读元数据与照片。
     const QString cacheDir = harvestMod(modDir, cache);
 
     nsc::ModInfo info;
@@ -361,15 +454,18 @@ void NscGalleryPanel::refresh()
       nsc::readModInfo(modDir, info);
     }
 
-    QString cover = cacheDir + QStringLiteral("/cover.png");
-    if (!QFileInfo::exists(cover)) {
-      cover = findCover(modDir);
+    QStringList photos = photosIn(cacheDir);
+    if (photos.isEmpty()) {
+      const QString c = findCover(modDir);
+      if (!c.isEmpty()) {
+        photos.append(c);
+      }
     }
 
-    if (!info.valid() && cover.isEmpty()) {
-      continue;  // 不是带元数据的 NSC 模组（普通贴图包等）
+    if (!info.valid() && photos.isEmpty()) {
+      continue;  // 不是带元数据/封面的模组
     }
-    m_row->addWidget(buildCard(name, cover, info));
+    m_row->addWidget(buildCard(name, photos, info));
     ++shown;
   }
 

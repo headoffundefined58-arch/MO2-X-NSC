@@ -1,6 +1,9 @@
 #include "nsc_gallery_plugin.h"
 
 #include <QCheckBox>
+#include <QShortcut>
+#include <QKeySequence>
+#include <QSignalBlocker>
 #include <QDockWidget>
 #include <QMainWindow>
 #include <QStatusBar>
@@ -50,6 +53,19 @@ void NscGalleryPlugin::attachToMainWindow(QMainWindow* window)
   m_dock->show();
 
   addStatusToggle(window);
+
+  // F2 切换画廊显隐（WindowShortcut：输入框获得焦点时不抢键）。
+  auto* toggleShortcut = new QShortcut(QKeySequence(Qt::Key_F2), window);
+  toggleShortcut->setContext(Qt::WindowShortcut);
+  QObject::connect(toggleShortcut, &QShortcut::activated, this, [this]() {
+    if (!m_dock) return;
+    const bool next = !m_dock->isVisible();
+    if (m_toggle) {
+      const QSignalBlocker blocker(m_toggle);
+      m_toggle->setChecked(next);
+    }
+    m_dock->setVisible(next);
+  });
 }
 
 void NscGalleryPlugin::addStatusToggle(QMainWindow* window)
@@ -90,7 +106,7 @@ QString NscGalleryPlugin::description() const
 
 MOBase::VersionInfo NscGalleryPlugin::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("1.2.1"));
+  return MOBase::VersionInfo(QStringLiteral("1.3.0"));
 }
 
 QList<MOBase::PluginSetting> NscGalleryPlugin::settings() const

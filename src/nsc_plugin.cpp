@@ -18,6 +18,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMessageBox>
+#include <QCheckBox>
 #include <QProcess>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -238,7 +239,7 @@ bool NscInstaller::init(MOBase::IOrganizer* organizer)
   // 启动游戏前（MO2 空闲、VFS 尚未计算）跑一遍：把还没编译的 NSC 包就地编译成成品，
   // 再预建 USVFS 目标目录。回调里会先做游戏隔离判断。
   m_Organizer->onAboutToRun([this](const QString&) -> bool {
-    return runCompileBeforeRun();  // 编译失败返回 false，阻止游戏启动
+    return confirmAndCompile();  // 确认后编译；失败返回 false，阻止游戏启动
   });
 
   return true;
@@ -283,7 +284,7 @@ QString NscInstaller::description() const
 
 MOBase::VersionInfo NscInstaller::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("4.7.0"));
+  return MOBase::VersionInfo(QStringLiteral("4.8.0"));
 }
 
 QList<MOBase::PluginSetting> NscInstaller::settings() const
@@ -567,6 +568,55 @@ void NscInstaller::preparePayload(const QString& modDir, const QString& label)
   for (const QString& a : actions.mid(0, 12)) {
     logLine(QStringLiteral("    ") + a);
   }
+}
+
+bool NscInstaller::confirmAndCompile()
+{
+  if (!isSupportedGame()) return true;
+
+  const QString base = m_Organizer->basePath();
+  const QString profile = m_Organizer->profileName();
+
+  // 与 exe 判据一致：只列“已启用且需编译”的 ADD（character_config.ini/model_config.ini）。
+  QStringList addMods;
+  for (const QString& name : nsc::Prepare::enabledMods(base, profile)) {
+    const QString modDir = base + QStringLiteral("/mods/") + name;
+    if (!QFileInfo(modDir).isDir()) continue;
+    QDirIterator it(modDir,
+                    QStringList{QStringLiteral("character_config.ini"),
+                                QStringLiteral("model_config.ini")},
+                    QDir::Files, QDirIterator::Subdirectories);
+    if (it.hasNext()) addMods.append(name);
+  }
+
+  // “记住该选项”仅本次 MO2 会话（进程）有效，重启 MO2 会重新询问。
+  static int remembered = -1;  // -1=未记住, 1=编译并进, 0=不编译直接进
+  bool proceed = true;
+  if (!addMods.isEmpty()) {
+    if (remembered >= 0) {
+      proceed = (remembered == 1);
+      logLine(QStringLiteral("before-run: remembered choice=%1 (this session)")
+                  .arg(proceed ? QStringLiteral("yes") : QStringLiteral("no")));
+    } else {
+      QMessageBox box(QMessageBox::Question, QStringLiteral("NSC 模组启动确认"),
+                      QStringLiteral("已启用以下需要编译的 NSC 模组：\n  ")
+                          + addMods.join(QStringLiteral("\n  "))
+                          + QStringLiteral("\n\n是否继续（编译后进游戏）？"),
+                      QMessageBox::Yes | QMessageBox::No);
+      QCheckBox cb(QStringLiteral("记住该选项（仅本次 MO2 会话有效）"));
+      box.setCheckBox(&cb);
+      proceed = (box.exec() == QMessageBox::Yes);
+      if (cb.isChecked()) remembered = proceed ? 1 : 0;
+    }
+  } else {
+    logLine(QStringLiteral("before-run: no enabled ADD, skip confirm"));
+  }
+
+  logLine(QStringLiteral("before-run: confirm proceed=%1 addMods=%2")
+              .arg(proceed ? QStringLiteral("yes") : QStringLiteral("no"))
+              .arg(addMods.size()));
+  if (!proceed) return true;  // 选否：不编译，直接进游戏
+  return runCompileBeforeRun();
 }
 
 bool NscInstaller::runCompileBeforeRun()
