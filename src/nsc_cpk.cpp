@@ -597,15 +597,21 @@ static int mergeMessageFile(const QString& basePath, const QString& fragPath,
 {
   QByteArray frag;
   { QFile f(fragPath); if (!f.open(QIODevice::ReadOnly)) { *err = "message frag open failed"; return -1; } frag = f.readAll(); }
-  QByteArray norm;
-  if (!normalizeMessageFragment(frag, &norm, err)) return -1;
+  // 【4.6.4 文本错根因】碎片 messageInfo 的字符串指针本来就是「相对本记录字段」
+  // 偏移（官方 OpenFile: le32(ptr+fo)+ptr+fo；ConvertToFile: poolPos-0x30*x-fo），
+  // 与基表同编码。旧版 normalizeMessageFragment() 误把它当「相对池基准」重定，
+  // 使 deserialize 出的字符串整体前移若干字节（Power Arc→ower Arc、
+  // Here we go! Kurama!→e we go! Kurama!），再写回时指针错位 -> 文本错乱。
+  // Python 参考（analysis/rebuild_message_ref.py）已证明：不归一化直接并入，
+  // 输出与 NSC 2.0.1.1 黄金产物的 records+pool 区逐字节一致（仅 4 个加载器
+  // 忽略的不透明校验字不同）。故此处直接把 frag 交给 rebuildTable。
   const auto it = specs().find(QStringLiteral("messageInfo.bin.xfbin"));
   if (it == specs().end()) { *err = "no message spec"; return -1; }
   QByteArray base;
   { QFile f(basePath); if (!f.open(QIODevice::ReadOnly)) { *err = "message base open failed"; return -1; } base = f.readAll(); }
   QByteArray out;
   int added = 0;
-  if (!rebuildTable(base, norm, it->second, -1, &out, &added, err)) return -1;
+  if (!rebuildTable(base, frag, it->second, -1, &out, &added, err)) return -1;
   QFile o(outPath);
   if (!o.open(QIODevice::WriteOnly)) { *err = "message write failed"; return -1; }
   o.write(out);
@@ -983,6 +989,33 @@ QStringList nscEnabledMods(const QString& basePath)
     if (!modConfigEnabled(ini)) continue;
     const QString md = QFileInfo(ini).absolutePath();
     if (!out.contains(md)) out.append(md);
+  }
+  out.sort();
+  return out;
+}
+
+/// 【4.6.4 编译判据】ADD 类 NSC 模组的唯一身份标记 = 作者资产/角色文件夹
+/// （Resources/ 或 Characters/）里带一个 moddingapi 文件夹；这个文件夹里
+/// 装的是 ModdingAPI 的 param/*.xfbin 覆盖表，NSC 编译后原样落到游戏根
+/// moddingapi/mods/base_game（源码 TitleViewModel.cs:1757-1772）。
+/// 判据 = MO2 modlist 启用 且 有该标记。非 ADD（散铺替换类、时装模型类）
+/// 一律不进编译，只由 VFS 散铺 layer 处理。
+QStringList addTypeMods(const QString& basePath, const QString& profile)
+{
+  QStringList out;
+  for (const QString& name : enabledMods(basePath, profile)) {
+    const QString md = basePath + QStringLiteral("/mods/") + name;
+    if (!QFileInfo(md).isDir()) continue;
+    bool isAdd = false;
+    for (const QString& top : {QStringLiteral("Resources"),
+                               QStringLiteral("Characters")}) {
+      QDirIterator it(md + QLatin1Char('/') + top,
+                      QStringList{QStringLiteral("moddingapi")},
+                      QDir::Dirs | QDir::NoDotAndDotDot,
+                      QDirIterator::Subdirectories);
+      if (it.hasNext()) { isAdd = true; break; }
+    }
+    if (isAdd && !out.contains(md)) out.append(md);
   }
   out.sort();
   return out;
@@ -1863,11 +1896,11 @@ Result compile(const QString& basePath, const QString& profile,
     return r;
   }
 
-  // 【编译开关】复刻 NSC 2.0.1.1：只读 mod_config.ini EnableMod=true，
-  // 不读 MO2 modlist。modlist 只管替换类散铺（nsc_prepare 仍用它）。
-  // 这样 42 模组只有九尾鸣人（唯一带启用 mod_config 的 ADD）进编译，
-  // characode 279 -> 280，与你验证过的黄金产物一致。
-  const QStringList nscMods = nscEnabledMods(basePath);
+  // 【编译开关 4.6.4】只有 MO2 启用 且 带 moddingapi 标记的 ADD 类型进编译。
+  // 用户判据：Resources/ 或 Characters/ 下有 moddingapi 文件夹 = ADD；
+  // 其余 NSC 模组（替换散铺类、时装模型类）一律不编译，只走 VFS 散铺。
+  // 实测 Default 配置只启用 Naruto Uzumaki(9nrq) 一个 ADD，与黄金一致。
+  const QStringList nscMods = addTypeMods(basePath, profile);
   const QString rosterWork = work + QStringLiteral("/roster");
   if (QFileInfo(rosterWork).isDir()) QDir(rosterWork).removeRecursively();
   QDir().mkpath(rosterWork);
