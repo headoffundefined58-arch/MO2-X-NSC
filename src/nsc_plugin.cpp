@@ -17,6 +17,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QMessageBox>
 #include <QProcess>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -237,8 +238,7 @@ bool NscInstaller::init(MOBase::IOrganizer* organizer)
   // 启动游戏前（MO2 空闲、VFS 尚未计算）跑一遍：把还没编译的 NSC 包就地编译成成品，
   // 再预建 USVFS 目标目录。回调里会先做游戏隔离判断。
   m_Organizer->onAboutToRun([this](const QString&) -> bool {
-    runCompileBeforeRun();
-    return true;  // 永远允许启动
+    return runCompileBeforeRun();  // 编译失败返回 false，阻止游戏启动
   });
 
   return true;
@@ -283,7 +283,7 @@ QString NscInstaller::description() const
 
 MOBase::VersionInfo NscInstaller::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("4.6.5"));
+  return MOBase::VersionInfo(QStringLiteral("4.7.0"));
 }
 
 QList<MOBase::PluginSetting> NscInstaller::settings() const
@@ -569,10 +569,10 @@ void NscInstaller::preparePayload(const QString& modDir, const QString& label)
   }
 }
 
-void NscInstaller::runCompileBeforeRun()
+bool NscInstaller::runCompileBeforeRun()
 {
   if (!isSupportedGame()) {
-    return;
+    return true;  // 非 NSC 实例不干预启动
   }
 
   const QString base = m_Organizer->basePath();
@@ -645,74 +645,71 @@ void NscInstaller::runCompileBeforeRun()
               .arg(payloadMods)
               .arg(metaMods));
 
-  // ---- 步骤 2.8：插件内置编译器（纯 C++，零 NSC 进程）----
-  // 完整复刻官方 NSC 编译链：当前安装的 ParamFiles 基表 + 官方 skipKeywords
-  // 资源投影 + 内嵌 YACpkTool 打包。用户只操作 MO2，不再启动 NSC 管理器或
-  // 任何 NSC 编译程序。产物只写 MO2 实例域 staging，再发布到 overwrite。
+  // ---- 步骤 2.8：交给 NSC 编译工具（NscCompiler.exe，反射 NSC 原生编译）----
+  // 用户要求：编译全部交给 NSC，算法/速度必须与 NSC 管理器一致。插件只负责
+  // 把启用的 ADD 模组交给工具。exe 放 MO2 程序根，路径写死在程序根目录。
   {
-    const QString staging = base + QStringLiteral("/_nsc_staging");
-    QDir().mkpath(staging);
-    logLine(QStringLiteral("  step2.8 cpk compile: BEGIN (in-plugin native)"));
-    const nsc::Cpk::Result cr =
-        nsc::Cpk::compile(base, profile, staging, backup, gameRootPath());
-    logLine(QStringLiteral("  cpk native: ok=%1 add=%2 merged=%3 records=%4 "
-                           "tables=%5 assets=%6 staging=%7")
-                .arg(cr.ok ? QStringLiteral("yes") : QStringLiteral("no"))
-                .arg(cr.addMods)
-                .arg(cr.fragmentsMerged)
-                .arg(cr.recordsAdded)
-                .arg(cr.tablesStaged)
-                .arg(cr.assetsScattered)
-                .arg(cr.stagingPath));
-    if (!cr.cpkPath.isEmpty()) {
-      logLine(QStringLiteral("  cpk native: ") + cr.cpkPath);
+    const QString appDir = QCoreApplication::applicationDirPath();
+    const QString exe = appDir + QStringLiteral("/NscCompiler.exe");
+    const QString gameRoot = gameRootPath();
+    if (!QFileInfo::exists(exe)) {
+      logLine(QStringLiteral("  step2.8 FAIL: compiler not found: ") + exe);
+      QMessageBox::critical(nullptr, QStringLiteral("NSC 编译失败"),
+          QStringLiteral("找不到编译工具：\n%1\n\n已阻止游戏启动。").arg(exe));
+      return false;
     }
-    for (const QString& e : cr.errors.mid(0, 8)) {
-      logLine(QStringLiteral("  cpk native WARN: ") + e);
+    if (gameRoot.isEmpty()) {
+      logLine(QStringLiteral("  step2.8 FAIL: game root unresolved"));
+      QMessageBox::critical(nullptr, QStringLiteral("NSC 编译失败"),
+          QStringLiteral("无法解析游戏根目录，已阻止游戏启动。"));
+      return false;
     }
-    // 【空编译护栏 4.6.5】没有任何 ADD 模组进入编译时，绝不发布产物到游戏根。
-    // 否则 add=0 的空表会覆盖上一次成功的 param_files.cpk + 条件表，导致启动闪退。
-    // 只有启用 ADD 模组才走编译（用户明确判据），编译结果才允许覆盖。
-    if (cr.ok && cr.addMods > 0) {
-      // 用户要求：ModdingAPI 产物直接放游戏根，不进 MO2 overwrite。
-      // 先清掉历史残留在 overwrite 的 CPK，避免 VFS 覆盖层遮蔽游戏根产物。
-      const QString ov = base + QStringLiteral("/overwrite/moddingapi/mods/base_game");
-      const QStringList cpkNames = {
-          QStringLiteral("param_files.cpk"),
-          QStringLiteral("data_win32_modmanager.cpk"),
-          QStringLiteral("resources_modmanager.cpk"),
-          QStringLiteral("cpk_assets.cpk")};
-      for (const QString& n : cpkNames) {
-        QFile::remove(ov + QStringLiteral("/") + n);
-        QFile::remove(ov + QStringLiteral("/") + n + QStringLiteral(".info"));
-      }
-      logLine(QStringLiteral("  stale CPKs removed from overwrite (game-root deployment)"));
 
-      QStringList pubErrors;
-      const QString gameRoot = gameRootPath();
-      const bool published =
-          nsc::Cpk::publishStagingToGameRoot(gameRoot, staging, &pubErrors);
-      logLine(QStringLiteral("  staging publish: %1 -> %2/moddingapi/mods/base_game")
-                  .arg(published ? QStringLiteral("ok") : QStringLiteral("FAILED"))
-                  .arg(gameRoot));
-      for (const QString& e : pubErrors.mid(0, 8)) {
-        logLine(QStringLiteral("  staging publish WARN: ") + e);
-      }
+    logLine(QStringLiteral("  step2.8 compile via NscCompiler.exe (NSC native)"));
+    logLine(QStringLiteral("    exe=%1 game=%2 base=%3 profile=%4")
+                .arg(exe, gameRoot, base, profile));
+
+    QProcess proc;
+    proc.setProgram(exe);
+    proc.setArguments(QStringList() << gameRoot << base << profile);
+    proc.setWorkingDirectory(appDir);
+    proc.setProcessChannelMode(QProcess::MergedChannels);
+    proc.start();
+    if (!proc.waitForStarted(10000)) {
+      logLine(QStringLiteral("    compile FAIL: exe did not start: ") + proc.errorString());
+      QMessageBox::critical(nullptr, QStringLiteral("NSC 编译失败"),
+          QStringLiteral("编译工具无法启动：\n%1\n\n已阻止游戏启动。").arg(proc.errorString()));
+      return false;
     }
+    const bool finished = proc.waitForFinished(5 * 60 * 1000);
+    const QByteArray out = proc.readAllStandardOutput();
+    const QString outText = QString::fromLocal8Bit(out);
+    const QStringList outLines = outText.split(QLatin1Char('\n'));
+    for (int i = 0; i < outLines.size() && i < 60; ++i) {
+      if (!outLines.at(i).trimmed().isEmpty())
+        logLine(QStringLiteral("    [nsc] ") + outLines.at(i).trimmed());
+    }
+    if (!finished) {
+      logLine(QStringLiteral("    compile FAIL: timeout (5min), killing exe"));
+      proc.kill();
+      proc.waitForFinished(2000);
+      QMessageBox::critical(nullptr, QStringLiteral("NSC 编译失败"),
+          QStringLiteral("编译超时（5 分钟），已阻止游戏启动。\n详情见 nsc_compiler.log。"));
+      return false;
+    }
+    const int code = proc.exitCode();
+    logLine(QStringLiteral("    compile exit code=%1").arg(code));
+    if (code != 0) {
+      logLine(QStringLiteral("    compile FAIL: exit code != 0"));
+      QMessageBox::critical(nullptr, QStringLiteral("NSC 编译失败"),
+          QStringLiteral("NSC 编译失败（退出码 %1）。\n已阻止游戏启动，避免用错误产物进入游戏。\n\n详情见 MO2 根目录 nsc_compiler.log。").arg(code));
+      return false;
+    }
+    logLine(QStringLiteral("  step2.8 compile OK"));
   }
 
-  // ---- 原生步骤 3：全局参数表已由步骤 2.8 内置编译处理 ----
-  // 旧的 nsc_merge.cpp 走「字节追加 + 固定 0x120 偏移 + 8 字节对齐组」
-  // 的错误布局，实测会把半截表写进 overwrite 导致黑屏。该模块已停用，
-  // 所有表统一由 nsc_cpk.cpp 的 ConvertToFile 式整表重建进 param_files.cpk。
-
-  // 注意：绝不在游戏物理根建任何目录。MO2 的 VFS 在进程内虚拟出 data_win32，
-  // 游戏根保持干净（data / data_dlc 之外的目录一律不创建）。
-  logLine(QStringLiteral("before-run: native prep done (expanded=%1 mods)")
-              .arg(expanded));
-
-  logLine(QStringLiteral("before-run: finished (VFS + in-DLL table merge, "
-                         "no physical dirs)"));
+  logLine(QStringLiteral("before-run: finished (NSC native compile via exe)"));
+  return true;
 }
 
 QString NscInstaller::gameRootPath() const

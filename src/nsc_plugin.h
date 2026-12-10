@@ -73,7 +73,9 @@ private:
   bool isSupportedGame() const;
   // 返回档案短名 "NSC" / "NS4"（传给 nsc_to_datawin32.py --game）。
   QString gameShort() const;
-  void runCompileBeforeRun();
+  // 启动前准备：调用 MO2 程序根的 NscCompiler.exe（反射 NSC 原生编译）。
+  // 返回 false 表示编译失败，应阻止游戏启动。
+  bool runCompileBeforeRun();
   /// 游戏根路径（managedGame()->gameDirectory()），失败返回空串。
   QString gameRootPath() const;
   /// 备份根（布局归一化时冲突文件挪这里，不硬删）。
