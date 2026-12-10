@@ -920,7 +920,8 @@ std::vector<int> groupIndex(const std::vector<qint32>& seq)
   return out;
 }
 
-/// 读取启用模组名（只收 '+'）
+/// 读取 MO2 modlist 里启用（'+'）的模组名。
+/// 注意：这是【散铺】用的开关（nsc_prepare），不是【编译】开关。
 QStringList enabledMods(const QString& basePath, const QString& profile)
 {
   QStringList out;
@@ -937,24 +938,72 @@ QStringList enabledMods(const QString& basePath, const QString& profile)
   return out;
 }
 
-/// 找模组的参数碎片根，支持两类：
-///   Characters/<id>/data.nsc_shadowed  —— ADD 新忍者（新 characode）
-///   Models/<characode>/data.nsc_shadowed —— 原版忍者加服装（现有 characode）
+/// 解析一个 mod_config.ini 的 [ModManager] EnableMod。
+/// 复刻 NSC 2.0.1.1 ViewModel_TitleViewModel.cs:1230-1253 的唯一编译开关：
+/// 只有 EnableMod=true 的模组才进编译。手写解析而非 QSettings，避免
+/// QSettings 对大小写/注释/无 section 的语义差异。
+bool modConfigEnabled(const QString& iniPath)
+{
+  QFile f(iniPath);
+  if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return false;
+  bool inSection = false;
+  const QList<QByteArray> lines = f.readAll().split('\n');
+  for (const QByteArray& raw : lines) {
+    const QByteArray line = raw.trimmed();
+    if (line.isEmpty() || line.startsWith('#') || line.startsWith(';')) continue;
+    if (line.startsWith('[') && line.endsWith(']')) {
+      inSection = line.mid(1, line.size() - 2).trimmed()
+                      .compare("ModManager", Qt::CaseInsensitive) == 0;
+      continue;
+    }
+    if (!inSection) continue;
+    const int eq = line.indexOf('=');
+    if (eq < 0) continue;
+    if (line.left(eq).trimmed().compare("EnableMod", Qt::CaseInsensitive) == 0) {
+      const QByteArray v = line.mid(eq + 1).trimmed().toLower();
+      return v == "true" || v == "1" || v == "yes";
+    }
+  }
+  return false;
+}
+
+/// 【编译开关】扫描 <basePath>/mods/ 下所有 mod_config.ini，返回
+/// EnableMod=true 的模组根目录（= ini 所在目录）。
+/// 与 NSC 2.0.1.1 完全一致：不读 MO2 modlist。九尾鸣人嵌了一层子目录
+/// （mods/九尾鸣人/子目录/mod_config.ini），故递归到任意深度；对同一模组
+/// 可能出现的多个 ini 去重。返回绝对路径，compile 循环直接用它定位碎片。
+QStringList nscEnabledMods(const QString& basePath)
+{
+  QStringList out;
+  const QString modsRoot = basePath + QStringLiteral("/mods");
+  QDirIterator it(modsRoot, QStringList{QStringLiteral("mod_config.ini")},
+                  QDir::Files, QDirIterator::Subdirectories);
+  while (it.hasNext()) {
+    const QString ini = it.next();
+    if (!modConfigEnabled(ini)) continue;
+    const QString md = QFileInfo(ini).absolutePath();
+    if (!out.contains(md)) out.append(md);
+  }
+  out.sort();
+  return out;
+}
+
+/// 找模组的参数碎片根（data/ 或 data.nsc_shadowed/，内含
+/// spc/playerSettingParam.bin.xfbin）。递归到任意深度：九尾鸣人的碎片在
+/// mods/九尾鸣人/子目录/Characters/9nrq/data/ 嵌了两层，旧版只扫一层漏掉。
 QString fragRootOf(const QString& modDir)
 {
-  for (const QString& top : {QStringLiteral("Characters"), QStringLiteral("Models")}) {
-    const QString root = modDir + QStringLiteral("/") + top;
-    if (!QFileInfo(root).isDir()) continue;
-    const QStringList subs = QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
-    for (const QString& s : subs) {
-      // 同时识别原始 nsc 展开的 data/ 与被停用的 data.nsc_shadowed/。
-      // 早期只认后者，导致恢复成原始结构的模组（data/）完全不被编译。
-      for (const QString& dn : {QStringLiteral("data"), QStringLiteral("data.nsc_shadowed")}) {
-        const QString d = root + QStringLiteral("/") + s + QStringLiteral("/") + dn;
-        if (QFileInfo(d + QStringLiteral("/spc/playerSettingParam.bin.xfbin")).isFile()) {
-          return d;
-        }
-      }
+  QDirIterator it(modDir,
+                  QStringList{QStringLiteral("playerSettingParam.bin.xfbin")},
+                  QDir::Files, QDirIterator::Subdirectories);
+  while (it.hasNext()) {
+    const QString p = it.next();
+    const QString spc = QFileInfo(p).absolutePath();       // .../data/spc
+    const QString dataDir = QFileInfo(spc).absolutePath(); // .../data 或 data.nsc_shadowed
+    const QString dn = QFileInfo(dataDir).fileName();
+    if (dn.compare(QStringLiteral("data"), Qt::CaseInsensitive) == 0 ||
+        dn.startsWith(QStringLiteral("data.nsc_shadowed"), Qt::CaseInsensitive)) {
+      return dataDir;
     }
   }
   return QString();
@@ -1735,7 +1784,11 @@ Result compile(const QString& basePath, const QString& profile,
     return r;
   }
 
-  const QStringList mods = enabledMods(basePath, profile);
+  // 【编译开关】复刻 NSC 2.0.1.1：只读 mod_config.ini EnableMod=true，
+  // 不读 MO2 modlist。modlist 只管替换类散铺（nsc_prepare 仍用它）。
+  // 这样 42 模组只有九尾鸣人（唯一带启用 mod_config 的 ADD）进编译，
+  // characode 279 -> 280，与你验证过的黄金产物一致。
+  const QStringList nscMods = nscEnabledMods(basePath);
   const QString rosterWork = work + QStringLiteral("/roster");
   if (QFileInfo(rosterWork).isDir()) QDir(rosterWork).removeRecursively();
   QDir().mkpath(rosterWork);
@@ -1749,24 +1802,9 @@ Result compile(const QString& basePath, const QString& profile,
   };
   std::vector<AddMod> addMods;
   const int baseCharCount = tableCount(tc + QStringLiteral("/characode.bin.xfbin"));
-  for (const QString& name : mods) {
-    const QString md = basePath + QStringLiteral("/mods/") + name;
+  for (const QString& md : nscMods) {
     if (!QFileInfo(md).isDir()) continue;
-    // 判据：只有带原始 data/ 碎片（非 .nsc_shadowed）的才是 NSC 源。
-    // 散铺型模组（伊鲁卡/猿飞日斩）只有 data.nsc_shadowed/，绝不能混进编译。
-    // 注意 mod_config.ini 会被 MO2 删除，不可靠，必须用此内容判据。
-    bool hasRawData = false;
-    for (const QString& top : {QStringLiteral("Characters"), QStringLiteral("Models")}) {
-      QDir root(md + QStringLiteral("/") + top);
-      for (const QString& d : root.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-        if (QFileInfo::exists(root.filePath(d) + QStringLiteral("/data/spc/playerSettingParam.bin.xfbin")) ||
-            QFileInfo::exists(root.filePath(d) + QStringLiteral("/data.nsc_shadowed/spc/playerSettingParam.bin.xfbin"))) {
-          hasRawData = true; break;
-        }
-      }
-      if (hasRawData) break;
-    }
-    if (!hasRawData) continue;
+    const QString name = QFileInfo(md).fileName();
     const QString frag = fragRootOf(md);
     if (frag.isEmpty()) continue;
     const CodeInfo ci = fragCodeInfo(frag, tc + QStringLiteral("/characode.bin.xfbin"),
