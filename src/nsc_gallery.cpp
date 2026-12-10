@@ -175,14 +175,19 @@ QStringList photosIn(const QString& cacheDir)
 QFont cjkFont(const QFont& base)
 {
   QFont f = base;
-  static const QStringList families{
+  // Qt 6.7 没有 QFontDatabase::hasFamily（6.9+ 才有）；用 families() 判断。
+  // 家族名常带 foundry 后缀（如 "Microsoft YaHei [Microsoft]"），用 contains 模糊匹配。
+  static const QStringList available = QFontDatabase().families();
+  static const QStringList candidates{
       QStringLiteral("Microsoft YaHei"), QStringLiteral("微软雅黑"),
       QStringLiteral("Microsoft JhengHei"), QStringLiteral("SimSun"),
       QStringLiteral("Noto Sans CJK SC"), QStringLiteral("Yu Gothic")};
-  for (const QString& fam : families) {
-    if (QFontDatabase::hasFamily(fam)) {
-      f.setFamily(fam);
-      break;
+  for (const QString& fam : candidates) {
+    for (const QString& inst : available) {
+      if (inst.contains(fam, Qt::CaseInsensitive)) {
+        f.setFamily(fam);
+        return f;
+      }
     }
   }
   return f;
