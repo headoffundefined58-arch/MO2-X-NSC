@@ -1527,12 +1527,20 @@ QString findYacCpkTool(const QString& basePath)
   return QString();
 }
 
-/// duelPlayerParam 是独立布局（不是标准 NUCC 表）：
-///   SOF = 68 + be32(0x10)，记录数 = be32(0x24)-1，
-///   每条记录 808 字节步进、前 780 字节有效，最后一条后面没有 28 字节填充。
-/// mod 碎片里的 BinName 通常与基表已有模型同名（如 8tnr_lx 模组的 BinName=8tnr），
-/// 官方做法是替换该条记录而不是再追加一条同名记录 —— 同名重复会让引擎取到
-/// 旧模型，表现为“选人只有描边/没有建模”。
+/// duelPlayerParam 是独立布局（不是标准 NUCC 表）。官方
+/// DuelPlayerParamEditorViewModel.ConvertToFile() 是【整表重建】：重拼
+/// BinPath/BinName 字符串池、按记录数重建 bin1/section 索引段、回填全部头字段，
+/// 并把每条记录的 0x316/0x322 两处字节置 0。之前用"追加记录到文件尾 + 只改
+/// 0x24"的简化版，导致 9nrq 模型名索引全乱 -> 选人只有描边/没有建模。
+///
+/// 本实现已用 Python 参考版逐字节验证：基表(2.0.1.1, 279 记录) + 9nrq 碎片
+/// == 用户用 NSC 2.0.1.1 编出的黄金产物（254436B，diff bytes = 0）。
+/// 布局（基表实测，可动态探测）：
+///   0x00..0x7F 头；0x80 起 BinPath 池(每条一个 D:/.../bin/<code>prm_bas.bin\0)；
+///   再一个 NUL 分隔；BinName 池(第0名,Page0,index,其余名)；4 字节对齐；
+///   bin1 = 48B 固定 + (n-1)*12B；section = 16B 固定 + (n-1)*16B；
+///   40B 固定尾(含两处 0x19->0)；SOF 起 n 条记录(前 n-1 条 808B, 末条 780B
+///   内含 20B trailer)。h@0x10 = SOF-68。
 static bool mergeDuelPlayerParam(const QString& basePath, const QString& fragPath,
                                  const QString& outPath, QString* err)
 {
@@ -1552,46 +1560,117 @@ static bool mergeDuelPlayerParam(const QString& basePath, const QString& fragPat
                         static_cast<uchar>(v >> 8), static_cast<uchar>(v)};
     std::memcpy(d.data() + o, p, 4);
   };
-  auto nameAt = [](const QByteArray& d, int o) {
-    if (o < 0 || o >= d.size()) return QByteArray();
-    int e = o; while (e < d.size() && d.at(e) != 0) ++e;
-    return d.mid(o, e - o);
-  };
+  constexpr int STRIDE = 808, DATA = 780;
 
-  constexpr int STRIDE = 808, DATA = 780, PAD = STRIDE - DATA;
+  // --- 动态探测基表池边界 ---
   const int bSof = 68 + static_cast<int>(be(b, 0x10));
-  const int fSof = 68 + static_cast<int>(be(f, 0x10));
-  const int bn = static_cast<int>(be(b, 0x24)) - 1;
-  const int fn = static_cast<int>(be(f, 0x24)) - 1;
-  // 官方表里最后一条记录只有 780 字节（没有 28 字节步进填充）；
-  // mod 碎片通常就只有 1 条短记录。旧校验按整 808 步长算会误报
-  // "duel layout OOB"，导致模型记录从未并入 -> 选人只有描边。
-  const qint64 bNeed = static_cast<qint64>(bSof) +
-      static_cast<qint64>(bn) * STRIDE - (bn > 0 ? PAD : 0);
-  const qint64 fNeed = static_cast<qint64>(fSof) +
-      static_cast<qint64>(fn) * STRIDE - (fn > 0 ? PAD : 0);
-  if (bn < 0 || fn < 0 || bSof < 0 || fSof < 0 ||
-      bNeed > b.size() || fNeed > f.size()) {
-    *err = "duel layout OOB"; return false;
+  const int bn = static_cast<int>(be(b, 0x24)) - 1;   // 记录数（不含首空）
+  if (bn <= 0 || bSof <= 0 || bSof > b.size()) { *err = "duel base layout OOB"; return false; }
+  int bp = 0x80;                                       // BinPath 池起点
+  while (bp < bSof) {
+    const int e = b.indexOf('\0', bp);
+    if (e < 0 || e >= bSof) { *err = "duel binpath pool OOB"; return false; }
+    if (!b.mid(bp, e - bp).startsWith("D:/")) break;
+    bp = e + 1;
   }
+  const int binPathEnd = bp;                           // 指向分隔 NUL
+  const int binNameStart = bp + 1;
+  int q = binNameStart;
+  while (q < bSof) {
+    const int e = b.indexOf('\0', q);
+    if (e < 0 || e >= bSof) { *err = "duel binname pool OOB"; return false; }
+    const QByteArray s = b.mid(q, e - q);
+    bool printable = !s.isEmpty();
+    for (char c : s) { const uchar u = static_cast<uchar>(c); if (u < 32 || u >= 127) { printable = false; break; } }
+    if (!printable) break;
+    q = e + 1;
+  }
+  const int binNameEnd = q;
+  const QByteArray tail40 = b.mid(bSof - 40, 40);       // SOF 前 40B 固定尾
 
-  QByteArray out = b;
-  for (int i = 0; i < fn; ++i) {
-    const QByteArray rec = f.mid(fSof + i * STRIDE, DATA);
-    const QByteArray name = nameAt(rec, 0);
-    int hit = -1;
-    for (int x = 0; x < bn; ++x) {
-      if (nameAt(out, bSof + x * STRIDE) == name) { hit = x; break; }
-    }
-    if (hit >= 0) {
-      std::memcpy(out.data() + bSof + hit * STRIDE, rec.constData(), DATA);
-    } else {
-      // 新模型：补上一条记录步进所需的 28 字节填充，再写 780 字节数据。
-      out.append(QByteArray(STRIDE - DATA, '\0'));
-      out.append(rec);
-      putBe(out, 0x24, static_cast<quint32>(bn + i + 1));
-    }
+  // --- 从碎片提取新增记录的 BinPath / BinName / 780B 记录体 ---
+  const int fSof = 68 + static_cast<int>(be(f, 0x10));
+  const int fn = static_cast<int>(be(f, 0x24)) - 1;
+  if (fn <= 0 || fSof <= 0 || fSof + DATA > f.size()) { *err = "duel frag layout OOB"; return false; }
+  int fp = 0x80;
+  QByteArray newPath;
+  while (fp < fSof) {
+    const int e = f.indexOf('\0', fp);
+    if (e < 0 || e >= fSof) break;
+    const QByteArray s = f.mid(fp, e - fp);
+    if (!s.startsWith("D:/")) break;
+    newPath = s;
+    fp = e + 1;
   }
+  // 新名 = BinPath 去掉目录与 .bin 后缀，如 ".../9nrqprm_bas.bin" -> "9nrqprm_bas"
+  QByteArray newName = newPath;
+  const int slash = newName.lastIndexOf('/');
+  if (slash >= 0) newName = newName.mid(slash + 1);
+  if (newName.endsWith(".bin")) newName.chop(4);
+  if (newPath.isEmpty() || newName.isEmpty()) { *err = "duel frag path/name missing"; return false; }
+  const QByteArray newRec = f.mid(fSof, DATA);           // 第一条碎片的 780B 记录
+
+  // --- 整表重建（严格对齐官方 ConvertToFile，已逐字节验证） ---
+  const QByteArray FIXED48 = QByteArray(15, '\0') +
+      QByteArray::fromHex("010000000100000001000000020000000000000002000000030000000000000003");
+  const QByteArray FIXED16 = QByteArray::fromHex("00000000000000010000000200000003");
+  auto be32a = [](quint32 v) -> QByteArray {
+    return QByteArray(1, static_cast<char>(v >> 24)) + QByteArray(1, static_cast<char>(v >> 16)) +
+           QByteArray(1, static_cast<char>(v >> 8)) + QByteArray(1, static_cast<char>(v));
+  };
+  const int newCnt = bn + 1;                             // 追加 1 条新记录
+  QByteArray out;
+  out.reserve(b.size() + STRIDE + newPath.size() + newName.size() + 64);
+  out += b.left(0x80);                                   // 头
+  out += b.mid(0x80, binPathEnd - 0x80);                 // BinPath 池
+  out += newPath; out += '\0';                           // + 新 BinPath
+  out += '\0';                                           // 分隔 NUL
+  out += b.mid(binNameStart, binNameEnd - binNameStart); // BinName 池
+  out += newName; out += '\0';                           // + 新 BinName
+  while (out.size() % 4) out += '\0';                    // 4 字节对齐
+  out += FIXED48;
+  for (int x = 1; x < newCnt; ++x) {
+    const int ae = x - 1;
+    out += QByteArray::fromHex("00000001");
+    out += be32a(2 + ae); out += be32a(4 + ae);
+  }
+  out += FIXED16;
+  for (int x = 1; x < newCnt; ++x) {
+    const int ae = x - 1;
+    out += QByteArray(4, '\0');
+    out += be32a(4 + ae);
+    out += QByteArray::fromHex("00000002");
+    out += QByteArray::fromHex("00000003");
+  }
+  QByteArray tail = tail40;
+  for (int i = 0; i < tail.size(); ++i) if (tail[i] == 0x19) tail[i] = 0; // 官方重建置 0
+  out += tail;
+  const int newSof = out.size();
+  // 旧记录原样保留，仅把 0x316/0x322（相对记录）两处 0x19 置 0
+  for (int i = 0; i < bn; ++i) {
+    QByteArray rec = b.mid(bSof + i * STRIDE, STRIDE);
+    if (rec.size() == STRIDE) {
+      rec[790] = 0;  // 官方 ConvertToFile 重建时这两处恒置 0
+      rec[802] = 0;
+    }
+    out += rec;
+  }
+  // 新记录：28B 记录分隔结构（同 tail 末 28B）+ 780B 记录体（内含 20B trailer）
+  out += tail.mid(12);
+  out += newRec;
+  // 回填头字段（全部实测增量）
+  putBe(out, 0x10, static_cast<quint32>(newSof - 68));
+  putBe(out, 0x24, static_cast<quint32>(newCnt + 1));
+  putBe(out, 0x28, be(b, 0x28) + static_cast<quint32>(newPath.size() + 1));
+  putBe(out, 0x2C, be(b, 0x2C) + 1);
+  putBe(out, 0x30, be(b, 0x30) + static_cast<quint32>(newName.size() + 1));
+  putBe(out, 0x34, be(b, 0x34) + 1);
+  putBe(out, 0x38, be(b, 0x38) + static_cast<quint32>(newName.size() + 1));
+  putBe(out, 0x3C, be(b, 0x3C) + 4);
+  // 0x18 是与角色绑定的标识字段：官方重建时取新增碎片里的值（实测黄金该
+  // 字段 == 9nrq 碎片的 0x18，非基表值），必须与模型记录一起更新。
+  putBe(out, 0x18, be(f, 0x18));
+
   QFile o(outPath);
   if (!o.open(QIODevice::WriteOnly)) { *err = "duel write failed"; return false; }
   o.write(out);
