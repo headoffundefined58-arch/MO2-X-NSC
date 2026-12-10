@@ -283,7 +283,7 @@ QString NscInstaller::description() const
 
 MOBase::VersionInfo NscInstaller::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("4.6.4"));
+  return MOBase::VersionInfo(QStringLiteral("4.6.5"));
 }
 
 QList<MOBase::PluginSetting> NscInstaller::settings() const
@@ -670,7 +670,10 @@ void NscInstaller::runCompileBeforeRun()
     for (const QString& e : cr.errors.mid(0, 8)) {
       logLine(QStringLiteral("  cpk native WARN: ") + e);
     }
-    if (cr.ok) {
+    // 【空编译护栏 4.6.5】没有任何 ADD 模组进入编译时，绝不发布产物到游戏根。
+    // 否则 add=0 的空表会覆盖上一次成功的 param_files.cpk + 条件表，导致启动闪退。
+    // 只有启用 ADD 模组才走编译（用户明确判据），编译结果才允许覆盖。
+    if (cr.ok && cr.addMods > 0) {
       // 用户要求：ModdingAPI 产物直接放游戏根，不进 MO2 overwrite。
       // 先清掉历史残留在 overwrite 的 CPK，避免 VFS 覆盖层遮蔽游戏根产物。
       const QString ov = base + QStringLiteral("/overwrite/moddingapi/mods/base_game");
