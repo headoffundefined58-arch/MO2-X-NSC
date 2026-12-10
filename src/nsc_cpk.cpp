@@ -60,6 +60,10 @@ struct TableSpec {
   std::vector<int> strFields;  // 字符串指针字段偏移；空但 hasPool=true 表示需探测
   bool hasPool;
   bool fieldsKnown;  // strFields 是官方定义（true）还是需要探测（false）
+  // 仅 messageInfo.bin.xfbin 为 true：官方 ConvertToFile 把记录区整块清零，
+  // 0x08/0x10/0x18 之后的 4 字节（0x0C/0x14/0x1C）是 padding 恒为 0，
+  // 0x24/0x25 = 0xFF。其他表字段布局不同，绝不能套用。
+  bool clearPadAfterString = false;
 };
 
 // 与 param2.py SPECS 完全一致
@@ -87,8 +91,9 @@ const std::map<QString, TableSpec>& specs()
       {"playerDoubleEffectParam.xfbin", {0x078, {0x08, 0x20, 0x28}, true, true}},
       {"player_icon.xfbin", {0x028, {0x08, 0x10, 0x18, 0x20}, true, true}},
       {"awakeAura.xfbin", {0x048, {0x00, 0x10, 0x18, 0x28}, true, true}},
-      // messageInfo 是 NUCC 1001 表：48 字节记录，3 个 8 字节字符串指针。
-      {"messageInfo.bin.xfbin", {0x030, {0x08, 0x10, 0x18}, true, true}},
+      // messageInfo 是 NUCC 1001 表：48 字节记录，3 个 int32 相对指针，
+      // +4 是 padding（官方 ConvertToFile 整块清零后从不写）；0x24/0x25=0xFF。
+      {"messageInfo.bin.xfbin", {0x030, {0x08, 0x10, 0x18}, true, true, true}},
   };
   return s;
 }
@@ -452,14 +457,29 @@ bool rebuildTable(const QByteArray& base, const QByteArray& frag,
     QByteArray e = merged[static_cast<size_t>(i)].raw;
     const int recordAddr = newEntries + i * rec;
     for (size_t k = 0; k < sfields.size(); ++k) {
-      if (rel[static_cast<size_t>(i)][k] < 0) continue;
-      const qint64 f = static_cast<qint64>(newPoolStart) + rel[static_cast<size_t>(i)][k]
-                     - (static_cast<qint64>(recordAddr) + sfields[k]);
-      if (f < 0 || f > UINT32_MAX) {
-        if (err) *err = "rebuilt pointer overflow";
-        return false;
+      // 官方 ConvertToFile 先把整块记录区清零，只在字符串非空时写指针：
+      // 空字符串字段的指针必须为 0。此处若直接 continue，会沿用源表旧指针，
+      // 而字符串池已整体重建 -> 旧指针悬空；多次合并后指向池外，游戏读文本
+      // 越界挂起（15 语言 messageInfo 全部损坏）。sfields[k]+4<=rec 已由
+      // deserializeRecords 的字段校验保证，写 0 不会越界。
+      if (rel[static_cast<size_t>(i)][k] < 0) {
+        putLE32(e, sfields[k], 0);
+      } else {
+        const qint64 f = static_cast<qint64>(newPoolStart) + rel[static_cast<size_t>(i)][k]
+                       - (static_cast<qint64>(recordAddr) + sfields[k]);
+        if (f < 0 || f > UINT32_MAX) {
+          if (err) *err = "rebuilt pointer overflow";
+          return false;
+        }
+        putLE32(e, sfields[k], static_cast<quint32>(f));
       }
-      putLE32(e, sfields[k], static_cast<quint32>(f));
+      // messageInfo 专属：指针后 4 字节是 padding，官方从不写入，恒为 0。
+      if (spec.clearPadAfterString && sfields[k] + 8 <= rec)
+        putLE32(e, sfields[k] + 4, 0);
+    }
+    if (spec.clearPadAfterString && rec >= 0x26) {
+      e[0x24] = static_cast<char>(0xFF);
+      e[0x25] = static_cast<char>(0xFF);
     }
     result.append(e);
   }
