@@ -201,7 +201,8 @@ QString elide(const QString& text, int cjkChars, const QFont& font)
   t.replace(QLatin1Char('\n'), QLatin1Char(' '));
   t = t.simplified();
   const QFontMetrics fm(font);
-  const int maxPx = cjkChars * std::max(1, fm.horizontalAdvance(QStringLiteral("中")));
+  const int charW = fm.horizontalAdvance(QStringLiteral("中"));
+  const int maxPx = cjkChars * (charW > 1 ? charW : 1);  // 避开 Windows max 宏
   return fm.elidedText(t, Qt::ElideRight, maxPx);
 }
 
