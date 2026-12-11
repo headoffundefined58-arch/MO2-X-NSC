@@ -88,6 +88,11 @@ private:
   bool unpackMod(const QString& archiveName, const QString& modDir);
   /// 安装后/启动前的最后一步：展平 Resources/Files/data 资源链并解密加密 NUCC。
   void preparePayload(const QString& modDir, const QString& label);
+  /// 编译成功后遮蔽已编译 ADD 的工作区 data/（Characters/*/data、Models/*/data）。
+  /// 这些目录里是 1~4 条记录的全局表碎片，若被 MO2 VFS 散铺会覆盖 NSC 编译产物
+  /// 的整表，导致黑屏/头像错乱/战斗参数错误。改名 .nsc_shadowed 后 VFS 看不见，
+  /// 下一轮 NscCompiler.exe 投影会自动还原成 data，不影响再次编译。
+  void shadowCompiledWorkspace();
   // 把单个 mod 目录就地编译成成品（已编译过则直接返回 true）。
   // 这是唯一还需要 Python 的一步：调官方 .NET 编译器合并全局表。
   bool compileModInPlace(const QString& modDir);

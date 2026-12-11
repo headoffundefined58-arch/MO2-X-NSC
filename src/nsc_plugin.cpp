@@ -285,7 +285,7 @@ QString NscInstaller::description() const
 
 MOBase::VersionInfo NscInstaller::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("4.8.2"));
+  return MOBase::VersionInfo(QStringLiteral("4.8.3"));
 }
 
 QList<MOBase::PluginSetting> NscInstaller::settings() const
@@ -759,8 +759,63 @@ bool NscInstaller::runCompileBeforeRun()
     logLine(QStringLiteral("  step2.8 compile OK"));
   }
 
+  // ---- 步骤 2.9：遮蔽已编译 ADD 的工作区 data/（防 VFS 碎片覆盖 CPK 整表）----
+  // 编译产物 CPK 已含合并后的完整全局表；此时若 MO2 VFS 仍散铺模组里
+  // Characters/*/data 与 Models/*/data 的原始碎片（1~4 条记录、指针未重定位），
+  // 会按同名路径覆盖 CPK 整表 → 黑屏、头像错乱、战斗参数（敌人可见/奥义判定）错误。
+  // 改名 .nsc_shadowed 后 VFS 不再路由；下轮 NscCompiler.exe 投影会自动还原。
+  shadowCompiledWorkspace();
+
   logLine(QStringLiteral("before-run: finished (NSC native compile via exe)"));
   return true;
+}
+
+void NscInstaller::shadowCompiledWorkspace()
+{
+  const QString base = m_Organizer->basePath();
+  const QString profile = m_Organizer->profileName();
+  int shadowed = 0;
+
+  // 只处理启用且参与编译的 ADD（character_config.ini / model_config.ini），与 exe 判据一致。
+  for (const QString& name : nsc::Prepare::enabledMods(base, profile)) {
+    const QString modDir = base + QStringLiteral("/mods/") + name;
+    if (!QFileInfo(modDir).isDir()) {
+      continue;
+    }
+    QDirIterator cfg(modDir,
+                     QStringList{QStringLiteral("character_config.ini"),
+                                 QStringLiteral("model_config.ini")},
+                     QDir::Files, QDirIterator::Subdirectories);
+    if (!cfg.hasNext()) {
+      continue;  // 纯散铺模组：data 是资产，不能遮蔽
+    }
+
+    for (const QString& top : {QStringLiteral("Characters"), QStringLiteral("Models")}) {
+      QDir root(modDir + QLatin1Char('/') + top);
+      if (!root.exists()) {
+        continue;
+      }
+      for (const QFileInfo& idDir :
+           root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+        const QString dataDir = idDir.absoluteFilePath() + QStringLiteral("/data");
+        if (!QFileInfo(dataDir).isDir()) {
+          continue;
+        }
+        const QString shadow = dataDir + QStringLiteral(".nsc_shadowed");
+        if (QFileInfo(shadow).exists()) {
+          continue;  // 已遮蔽，幂等
+        }
+        if (QDir().rename(dataDir, shadow)) {
+          ++shadowed;
+          logLine(QStringLiteral("  shadow: %1/%2/%3/data -> .nsc_shadowed")
+                      .arg(name, top, idDir.fileName()));
+        } else {
+          logLine(QStringLiteral("  shadow FAIL: ") + dataDir);
+        }
+      }
+    }
+  }
+  logLine(QStringLiteral("  step2.9 shadowCompiledWorkspace: %1 dir(s)").arg(shadowed));
 }
 
 QString NscInstaller::gameRootPath() const
