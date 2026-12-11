@@ -285,7 +285,7 @@ QString NscInstaller::description() const
 
 MOBase::VersionInfo NscInstaller::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("4.8.4"));
+  return MOBase::VersionInfo(QStringLiteral("4.8.6"));
 }
 
 QList<MOBase::PluginSetting> NscInstaller::settings() const
@@ -501,7 +501,7 @@ void NscInstaller::onInstallationEnd(MOBase::IPluginInstaller::EInstallResult re
   QFile meta(modDir + QStringLiteral("/nsc_mod.json"));
   if (meta.open(QIODevice::WriteOnly | QIODevice::Text)) {
     const QByteArray json =
-        "{\n  \"kind\": \"" + kind.toUtf8() +
+        "{\n  \"kind\": \"" + (kind == QLatin1String("add_cpk") ? QByteArray("add") : kind.toUtf8()) +
         "\",\n  \"name\": \"" + QFileInfo(modDir).fileName().toUtf8() +
         "\",\n  \"version\": \"\",\n  \"needsCpk\": " +
         (kind == QLatin1String("add_cpk") ? "true" : "false") +
@@ -881,7 +881,7 @@ bool NscInstaller::unpackMod(const QString& archiveName, const QString& modDir)
   QFile f(metaPath);
   if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
     const QByteArray json =
-        "{\n  \"kind\": \"" + kind.toUtf8() +
+        "{\n  \"kind\": \"" + (kind == QLatin1String("add_cpk") ? QByteArray("add") : kind.toUtf8()) +
         "\",\n  \"name\": \"" + QFileInfo(modDir).fileName().toUtf8() +
         "\",\n  \"version\": \"\",\n  \"needsCpk\": " +
         (kind == QLatin1String("add_cpk") ? "true" : "false") +
