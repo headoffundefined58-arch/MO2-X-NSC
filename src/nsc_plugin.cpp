@@ -40,14 +40,15 @@ namespace {
 // 外层归档（zip/7z/rar/001/riomod）只有在内部确实含 NSC/ENSC/UNSE
 // 或 NSC 模组布局时才会被本插件认领，否则交回 MO2 普通安装器。
 const QStringList kNscExtensions = {
-    QStringLiteral("nsc"),    QStringLiteral("ensc"), QStringLiteral("uns"),
-    QStringLiteral("unse"),   QStringLiteral("nus4"), QStringLiteral("zip"),
-    QStringLiteral("7z"),     QStringLiteral("rar"),  QStringLiteral("001"),
+    QStringLiteral("001"),    QStringLiteral("7z"),    QStringLiteral("ensc"),
+    QStringLiteral("fomod"),  QStringLiteral("nsc"),   QStringLiteral("nus4"),
+    QStringLiteral("rar"),    QStringLiteral("nmod"),  QStringLiteral("unsi"),
+    QStringLiteral("unse"),   QStringLiteral("zip"),   QStringLiteral("uns"),
     QStringLiteral("riomod")};
 
 const QStringList kInnerModExtensions = {
-    QStringLiteral("nsc"), QStringLiteral("ensc"), QStringLiteral("uns"),
-    QStringLiteral("unse"), QStringLiteral("nus4")};
+    QStringLiteral("nsc"),  QStringLiteral("ensc"), QStringLiteral("uns"),
+    QStringLiteral("unse"), QStringLiteral("unsi"), QStringLiteral("nus4")};
 
 bool suffixIn(const QString& fileName, const QStringList& suffixes)
 {
@@ -284,7 +285,7 @@ QString NscInstaller::description() const
 
 MOBase::VersionInfo NscInstaller::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("4.8.0"));
+  return MOBase::VersionInfo(QStringLiteral("4.8.1"));
 }
 
 QList<MOBase::PluginSetting> NscInstaller::settings() const
