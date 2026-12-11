@@ -416,23 +416,30 @@ QStringList harvestGalleryAssets(const QString& modDir)
   return actions;
 }
 
-QStringList syncGalleryCacheNames(const QString& modsDir,
-                                  const QStringList& enabled)
+QStringList syncGalleryCacheFolders(const QString& modsDir)
 {
   QStringList actions;
   const QString root = galleryCacheRoot();
   if (!QFileInfo(root).isDir()) {
     return actions;
   }
-  // 现存的模组目录名集合（不只启用的，重命名后旧缓存要能对应到新目录）。
+
+  // 1) 以 mods/ 下实际安装的模组为准：每个模组一个同名缓存文件夹（空的也建）。
   QSet<QString> liveKeys;
   QDirIterator mods(modsDir, QDir::Dirs | QDir::NoDotAndDotDot,
                     QDirIterator::NoIteratorFlags);
   while (mods.hasNext()) {
-    liveKeys.insert(cacheKey(QFileInfo(mods.next()).fileName()));
+    const QString key = cacheKey(QFileInfo(mods.next()).fileName());
+    liveKeys.insert(key);
+    const QString dir = root + QLatin1Char('/') + key;
+    if (!QFileInfo(dir).isDir() && QDir().mkpath(dir)) {
+      actions.append(QStringLiteral("gallery cache folder created: ") + key);
+    }
   }
 
-  // 遍历 cache 子目录；名字在 liveKeys 里 = 正常。否则尝试按内容匹配重命名。
+  // 2) 孤儿缓存文件夹（对应模组已卸载）：
+  //    有内容则尝试按介绍归属迁到仍存在的同名新模组；迁不了就保留原样，
+  //    绝不删除可能存着用户 PNG/介绍的目录（同步只增不毁用户数据）。
   QDirIterator caches(root, QDir::Dirs | QDir::NoDotAndDotDot,
                       QDirIterator::NoIteratorFlags);
   while (caches.hasNext()) {
@@ -441,7 +448,14 @@ QStringList syncGalleryCacheNames(const QString& modsDir,
     if (liveKeys.contains(oldKey)) {
       continue;
     }
-    // 孤儿缓存：读其中的 nsc_mod.json name 字段或 ini ModName，找同名新模组目录。
+    // 空文件夹：模组已不在，直接清理，保持与安装状态严格同步。
+    if (QDir(cacheDir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty()) {
+      if (QDir().rmdir(cacheDir)) {
+        actions.append(QStringLiteral("gallery cache empty folder removed: ") + oldKey);
+      }
+      continue;
+    }
+    // 非空：读介绍归属（json name / ini ModName），唯一命中新模组才整体改名。
     QString owner;
     const QString ini = cacheDir + QStringLiteral("/mod_config.ini");
     if (QFileInfo::exists(ini)) {
@@ -463,13 +477,14 @@ QStringList syncGalleryCacheNames(const QString& modsDir,
         }
       }
     }
-    // 在 live 模组里按目录名 / nsc_mod.json name 找归属，唯一命中才重命名。
     QString target;
     int hits = 0;
-    for (const QString& name : liveKeys) {
-      if (!owner.isEmpty() && name == cacheKey(owner)) {
-        target = name;
-        ++hits;
+    if (!owner.isEmpty()) {
+      for (const QString& key : liveKeys) {
+        if (key == cacheKey(owner)) {
+          target = key;
+          ++hits;
+        }
       }
     }
     if (hits == 1 && target != oldKey) {
@@ -479,6 +494,7 @@ QStringList syncGalleryCacheNames(const QString& modsDir,
                        QStringLiteral(" -> ") + target);
       }
     }
+    // 其余非空孤儿保留：宁可多留一个目录，也不误删用户图片/介绍。
   }
   return actions;
 }

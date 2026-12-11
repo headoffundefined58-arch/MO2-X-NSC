@@ -41,9 +41,9 @@ QString galleryCacheRoot();
 /// cache 目录名与模组目录名同步（sanitize 后）。返回人类可读动作描述。
 QStringList harvestGalleryAssets(const QString& modDir);
 
-/// 重命名同步：把 cache 下已无对应模组的旧目录，按名字匹配重命名到新模组目录名。
+/// 文件夹同步：cache 下每个已安装模组一个同名文件夹（空的也建）；
+/// 模组已卸载的空文件夹删除；非空孤儿按介绍归属尝试改名，迁不了的保留不删。
 /// 供画廊 refresh 调用。返回人类可读动作描述。
-QStringList syncGalleryCacheNames(const QString& modsDir,
-                                  const QStringList& enabledMods);
+QStringList syncGalleryCacheFolders(const QString& modsDir);
 
 }  // namespace nsc

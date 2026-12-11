@@ -99,14 +99,15 @@ QString NscGalleryPlugin::description() const
   return QStringLiteral(
       "Adds a fixed gallery strip at the bottom of the MO2 main window: "
       "cover art (mod_icon.png / thumbnail.png) plus author, version and description "
-      "from mod_config.ini for every enabled mod. The cover and mod_config.ini are "
-      "harvested into plugins/nsc_gallery_cache and removed from the mod folder. "
-      "Toggle the strip with the checkbox in the status bar.");
+      "from mod_config.ini for every enabled mod. Assets are harvested into "
+      "plugins/nsc_gallery_cache/<mod name>, whose folders stay in sync with the "
+      "installed mods (empty folders included). Only mod image and intro are shown; "
+      "no multi-image preview. Toggle the strip with the checkbox in the status bar.");
 }
 
 MOBase::VersionInfo NscGalleryPlugin::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("1.3.0"));
+  return MOBase::VersionInfo(QStringLiteral("1.4.2"));
 }
 
 QList<MOBase::PluginSetting> NscGalleryPlugin::settings() const

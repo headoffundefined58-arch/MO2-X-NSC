@@ -1,9 +1,7 @@
 #include "nsc_gallery.h"
 
 #include <QCoreApplication>
-#include <QDesktopServices>
 #include <QDir>
-#include <QDirIterator>
 #include <QEvent>
 #include <QFile>
 #include <QFileInfo>
@@ -11,20 +9,13 @@
 #include <QFontDatabase>
 #include <QFontMetrics>
 #include <QFrame>
-#include <QGraphicsOpacityEffect>
 #include <QHBoxLayout>
-#include <QPropertyAnimation>
 #include <QLabel>
-#include <QMouseEvent>
 #include <QPixmap>
 #include <QPushButton>
 #include <QScrollArea>
-#include <QSet>
 #include <QTimer>
-#include <QToolTip>
-#include <QUrl>
 #include <QVBoxLayout>
-#include <QWheelEvent>
 #include <QWidget>
 
 #include "imoinfo.h"
@@ -67,125 +58,39 @@ QString sanitizeKey(const QString& s)
   return out.isEmpty() ? QStringLiteral("mod") : out;
 }
 
-/// 已知“游戏数据/内容”目录：不算展示图文件夹，不往下钻。
-const QSet<QString>& dataDirNames()
-{
-  static const QSet<QString> names{
-      QStringLiteral("characters"), QStringLiteral("models"),
-      QStringLiteral("resources"), QStringLiteral("files"),
-      QStringLiteral("data"), QStringLiteral("data_win32"),
-      QStringLiteral("spc"), QStringLiteral("spcload"),
-      QStringLiteral("ui"), QStringLiteral("sound"),
-      QStringLiteral("message"), QStringLiteral("duel"),
-      QStringLiteral("sim"), QStringLiteral("system"),
-      QStringLiteral("rpg"), QStringLiteral("flash"),
-      QStringLiteral("movie"), QStringLiteral("music"),
-      QStringLiteral("gamedata"), QStringLiteral("backup")};
-  return names;
-}
-
-/// 复制校验后按需删源 = 移动。按字节搬运，不重建/压缩/重编码。
-bool takeOver(const QString& src, const QString& dst, bool deleteSource)
-{
-  const QFileInfo si(src);
-  if (!si.exists() || !si.isFile()) {
-    return false;
-  }
-  if (!QFileInfo::exists(dst) || QFileInfo(dst).size() != si.size()) {
-    QFile::remove(dst);
-    if (!QFile::copy(src, dst)) {
-      return false;
-    }
-  }
-  const QFileInfo di(dst);
-  if (!di.exists() || di.size() != si.size() || di.size() <= 0) {
-    return false;
-  }
-  if (deleteSource && src != dst) {
-    QFile::setPermissions(src, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    QFile::remove(src);
-  }
-  return true;
-}
-
-/// 收集模组内所有“含 png 的文件夹”（排除游戏数据目录），返回 <文件夹相对名, 图片列表>。
-/// 每个文件夹整体移入 cache/content/<文件夹相对名>/，保留原文件名。
-struct ContentGroup {
-  QString relName;
-  QStringList photos;  // 原始绝对路径（移动前）
-};
-
-QList<ContentGroup> findContentGroups(const QString& modDir)
-{
-  QList<ContentGroup> groups;
-  QDirIterator it(modDir, QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
-  while (it.hasNext()) {
-    const QString dir = it.next();
-    const QString rel = QDir(modDir).relativeFilePath(dir);
-    // 顶层 mod_icon.png / thumbnail.png 所在根不算内容文件夹。
-    if (rel == QStringLiteral(".")) {
-      continue;
-    }
-    // 路径任一段是游戏数据目录则跳过（含其所有子目录）。
-    bool skip = false;
-    for (const QString& seg : rel.split(QLatin1Char('/'))) {
-      if (dataDirNames().contains(seg.toLower())) {
-        skip = true;
-        break;
-      }
-    }
-    if (skip) {
-      continue;
-    }
-    const QFileInfoList imgs = QDir(dir).entryInfoList(
-        QStringList{QStringLiteral("*.png")}, QDir::Files, QDir::Name);
-    if (imgs.isEmpty()) {
-      continue;
-    }
-    ContentGroup g;
-    g.relName = rel;
-    for (const QFileInfo& fi : imgs) {
-      g.photos.append(fi.absoluteFilePath());
-    }
-    groups.append(g);
-  }
-  return groups;
-}
-
-/// 把模组的介绍/图标/内容图移进 cache。thumbnail.png 只复制、保持原名（MO2 用）。
-/// 返回 cache 目录；同时输出内容图在 cache 中的绝对路径（供卡片轮播/打开）。
-QString harvestMod(const QString& modDir, const QString& cacheRoot, QStringList* contentOut)
+/// 把模组的介绍/图标/缩略图移进 cache（与 nsc_meta::harvestGalleryAssets 一致）。
+/// 只搬运展示资产：mod_config.ini / mod_icon.png / thumbnail.png，保留原名。
+/// 不再收集任何“内容图 / 多 PNG”。thumbnail.png 只复制、保持原名（MO2 用）。
+/// 返回 cache 目录。
+QString harvestMod(const QString& modDir, const QString& cacheRoot)
 {
   const QString cacheDir =
       cacheRoot + QLatin1Char('/') + sanitizeKey(QFileInfo(modDir).fileName());
   QDir().mkpath(cacheDir);
 
   // 1) mod_config.ini（介绍）：移入 cache，保留原名。
-  takeOver(modDir + QStringLiteral("/mod_config.ini"),
-           cacheDir + QStringLiteral("/mod_config.ini"), true);
+  const QString cfg = modDir + QStringLiteral("/mod_config.ini");
+  const QString cfgDst = cacheDir + QStringLiteral("/mod_config.ini");
+  if (QFileInfo::exists(cfg) && !QFileInfo::exists(cfgDst)) {
+    QFile::copy(cfg, cfgDst);
+    QFile::setPermissions(cfg, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    QFile::remove(cfg);
+  }
 
   // 2) mod_icon.png（模组图标）：移入 cache，保留原名——不改名、不重建。
-  takeOver(modDir + QStringLiteral("/mod_icon.png"),
-           cacheDir + QStringLiteral("/mod_icon.png"), true);
+  const QString icon = modDir + QStringLiteral("/mod_icon.png");
+  const QString iconDst = cacheDir + QStringLiteral("/mod_icon.png");
+  if (QFileInfo::exists(icon) && !QFileInfo::exists(iconDst)) {
+    QFile::copy(icon, iconDst);
+    QFile::setPermissions(icon, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    QFile::remove(icon);
+  }
 
   // 3) thumbnail.png：MO2 列表封面，只复制、保持原名，绝不改名/删除。
   const QString thumbSrc = modDir + QStringLiteral("/thumbnail.png");
-  if (QFileInfo::exists(thumbSrc)) {
-    takeOver(thumbSrc, cacheDir + QStringLiteral("/thumbnail.png"), false);
-  }
-
-  // 4) 所有含图文件夹整体移入 cache/content/<相对名>/。
-  const QList<ContentGroup> groups = findContentGroups(modDir);
-  const QString contentRoot = cacheDir + QStringLiteral("/content");
-  for (const ContentGroup& g : groups) {
-    const QString dstDir = contentRoot + QLatin1Char('/') + g.relName;
-    QDir().mkpath(dstDir);
-    for (const QString& src : g.photos) {
-      const QString dst = dstDir + QLatin1Char('/') + QFileInfo(src).fileName();
-      if (takeOver(src, dst, true) && contentOut) {
-        contentOut->append(dst);
-      }
-    }
+  const QString thumbDst = cacheDir + QStringLiteral("/thumbnail.png");
+  if (QFileInfo::exists(thumbSrc) && !QFileInfo::exists(thumbDst)) {
+    QFile::copy(thumbSrc, thumbDst);  // 不删源：MO2 需要它显示列表缩略图
   }
   return cacheDir;
 }
@@ -235,234 +140,27 @@ QString elide(const QString& text, int cjkChars, const QFont& font)
   return fm.elidedText(t, Qt::ElideRight, maxPx);
 }
 
-/// 图片显示区：默认固定显示模组图标；滚轮临时预览内容图；点击打开查看器。
+/// 图片显示区：只显示模组图片（mod_icon.png / thumbnail.png），无滚轮预览、无多图查看器。
 class PhotoLabel : public QLabel
 {
  public:
-  PhotoLabel(const QString& iconPath, const QStringList& content,
-             const QString& modName, QWidget* parent = nullptr)
-      : QLabel(parent), m_icon(iconPath), m_content(content), m_modName(modName)
+  explicit PhotoLabel(const QString& iconPath, QWidget* parent = nullptr)
+      : QLabel(parent)
   {
     setFixedSize(kCoverSide, kCoverSide);
     setAlignment(Qt::AlignCenter);
-    setMouseTracking(true);
-    setCursor(Qt::PointingHandCursor);
     setStyleSheet(QStringLiteral("background:#f2f5f9;border-radius:6px;"));
-    showIcon();
-  }
-
-  /// 打开内容图查看器（滑块 + 淡入淡出 + 滚轮）。由卡片按钮调用。
-  void openViewer();
-
- protected:
-  void wheelEvent(QWheelEvent* ev) override
-  {
-    if (m_content.isEmpty()) {
-      return;  // 无内容图：固定图标，不响应滚轮
-    }
-    const int dy = ev->angleDelta().y();
-    if (dy == 0) {
-      return;
-    }
-    // 滚轮向上 = 上一张，向下 = 下一张；idx<0 表示当前显示图标。
-    int idx = m_previewIdx;
-    if (dy > 0) {
-      idx = (idx <= 0) ? m_content.size() - 1 : idx - 1;
-    } else {
-      idx = (idx + 1) % m_content.size();
-    }
-    m_previewIdx = idx;
-    showAt(idx);
-    QToolTip::showText(ev->globalPosition().toPoint(),
-                       QStringLiteral("%1  %2/%3")
-                           .arg(m_modName)
-                           .arg(idx + 1)
-                           .arg(m_content.size()),
-                       this);
-    ev->accept();
-  }
-
-  void mousePressEvent(QMouseEvent* ev) override
-  {
-    if (ev->button() == Qt::LeftButton) {
-      openViewer();
-    }
-    QLabel::mousePressEvent(ev);
-  }
-
-  void leaveEvent(QEvent* ev) override
-  {
-    // 鼠标移开：恢复固定显示模组图标。
-    m_previewIdx = -1;
-    showIcon();
-    QLabel::leaveEvent(ev);
-  }
-
- private:
-  void showIcon()
-  {
-    const QPixmap pix(m_icon);
-    if (!pix.isNull()) {
-      setPixmap(pix.scaled(kCoverSide, kCoverSide, Qt::KeepAspectRatio,
-                           Qt::SmoothTransformation));
-    } else {
-      clear();
-    }
-  }
-  void showAt(int idx)
-  {
-    if (idx < 0 || idx >= m_content.size()) {
-      return;
-    }
-    const QPixmap pix(m_content.at(idx));
+    const QPixmap pix(iconPath);
     if (!pix.isNull()) {
       setPixmap(pix.scaled(kCoverSide, kCoverSide, Qt::KeepAspectRatio,
                            Qt::SmoothTransformation));
     }
   }
-
-  QString m_icon;
-  QStringList m_content;
-  QString m_modName;
-  int m_previewIdx = -1;
 };
 
-/// 内容图查看器：大图 + 多图淡入淡出幻灯片 + 滚轮切上下图 + 双击用系统默认程序打开原图。
-class ContentViewer : public QWidget
-{
- public:
-  ContentViewer(const QString& modName, const QStringList& photos, QWidget* parent = nullptr)
-      : QWidget(parent, Qt::Window), m_photos(photos)
-  {
-    setWindowTitle(modName + QStringLiteral(" — 内容图"));
-    resize(880, 660);
-    setAttribute(Qt::WA_DeleteOnClose, true);
-
-    auto* v = new QVBoxLayout(this);
-    m_image = new QLabel();
-    m_image->setAlignment(Qt::AlignCenter);
-    m_image->setMinimumSize(640, 480);
-    m_image->setStyleSheet(QStringLiteral("background:#1e1e1e;"));
-    m_image->setMouseTracking(true);
-    m_image->installEventFilter(this);
-    // 淡入淡出作用于 QGraphicsOpacityEffect（QLabel 的 windowOpacity 对子控件无效）。
-    m_effect = new QGraphicsOpacityEffect(m_image);
-    m_effect->setOpacity(1.0);
-    m_image->setGraphicsEffect(m_effect);
-    v->addWidget(m_image, 1);
-
-    auto* bar = new QHBoxLayout();
-    m_counter = new QLabel();
-    m_counter->setAlignment(Qt::AlignCenter);
-    bar->addWidget(m_counter);
-
-    auto* openBtn = new QPushButton(QStringLiteral("用系统查看器打开原图"));
-    connect(openBtn, &QPushButton::clicked, this, &ContentViewer::openOriginal);
-    bar->addWidget(openBtn);
-    v->addLayout(bar);
-
-    if (m_photos.size() > 1) {
-      m_timer = new QTimer(this);
-      m_timer->setInterval(3000);
-      connect(m_timer, &QTimer::timeout, this, &ContentViewer::nextFade);
-      m_timer->start();
-    }
-    showAt(0);
-  }
-
-  bool eventFilter(QObject* obj, QEvent* ev) override
-  {
-    if (obj == m_image && ev->type() == QEvent::Wheel) {
-      auto* we = static_cast<QWheelEvent*>(ev);
-      const int dy = we->angleDelta().y();
-      if (dy != 0) {
-        if (m_timer) m_timer->stop();  // 手动介入：暂停自动轮播
-        const int n = m_photos.size();
-        m_idx = (m_idx + (dy > 0 ? -1 : 1) + n) % n;
-        showAt(m_idx);
-        we->accept();
-        return true;
-      }
-    }
-    if (obj == m_image && ev->type() == QEvent::MouseButtonDblClick) {
-      openOriginal();
-      return true;
-    }
-    return QWidget::eventFilter(obj, ev);
-  }
-
- private:
-  void showAt(int idx)
-  {
-    if (idx < 0 || idx >= m_photos.size()) {
-      return;
-    }
-    const QPixmap pix(m_photos.at(idx));
-    if (!pix.isNull()) {
-      m_image->setPixmap(pix.scaled(m_image->size(), Qt::KeepAspectRatio,
-                                    Qt::SmoothTransformation));
-    }
-    m_counter->setText(QStringLiteral("%1 / %2")
-                           .arg(idx + 1)
-                           .arg(m_photos.size()));
-  }
-
-  /// 多图淡入淡出：淡出→换图→淡入，作用于 QGraphicsOpacityEffect::opacity。
-  void nextFade()
-  {
-    if (m_photos.size() < 2 || m_animating) {
-      return;
-    }
-    m_animating = true;
-    auto* fadeOut = new QPropertyAnimation(m_effect, "opacity", this);
-    fadeOut->setDuration(400);
-    fadeOut->setStartValue(1.0);
-    fadeOut->setEndValue(0.0);
-    connect(fadeOut, &QPropertyAnimation::finished, this, [this, fadeOut]() {
-      m_idx = (m_idx + 1) % m_photos.size();
-      showAt(m_idx);
-      fadeOut->deleteLater();
-      auto* fadeIn = new QPropertyAnimation(m_effect, "opacity", this);
-      fadeIn->setDuration(400);
-      fadeIn->setStartValue(0.0);
-      fadeIn->setEndValue(1.0);
-      connect(fadeIn, &QPropertyAnimation::finished, this, [this, fadeIn]() {
-        fadeIn->deleteLater();
-        m_animating = false;
-      });
-      fadeIn->start();
-    });
-    fadeOut->start();
-  }
-
-  void openOriginal()
-  {
-    if (m_idx >= 0 && m_idx < m_photos.size()) {
-      QDesktopServices::openUrl(QUrl::fromLocalFile(m_photos.at(m_idx)));
-    }
-  }
-
-  QStringList m_photos;
-  int m_idx = 0;
-  bool m_animating = false;
-  QLabel* m_image = nullptr;
-  QLabel* m_counter = nullptr;
-  QTimer* m_timer = nullptr;
-  QGraphicsOpacityEffect* m_effect = nullptr;
-};
-
-void PhotoLabel::openViewer()
-{
-  if (m_content.isEmpty()) {
-    return;
-  }
-  auto* viewer = new ContentViewer(m_modName, m_content, this);
-  viewer->show();
-}
-
-/// 单张卡片：左侧固定图标（可滚轮预览/点击打开），右侧介绍（读 cache 的 mod_config.ini）。
+/// 单张卡片：左侧模组图片，右侧介绍（读 cache 的 mod_config.ini）。
 QWidget* buildCard(const QString& folderName, const QString& iconPath,
-                   const QStringList& content, const nsc::ModInfo& info)
+                   const nsc::ModInfo& info)
 {
   auto* card = new QFrame();
   card->setObjectName(QStringLiteral("nscCard"));
@@ -474,11 +172,9 @@ QWidget* buildCard(const QString& folderName, const QString& iconPath,
   h->setContentsMargins(8, 8, 8, 8);
   h->setSpacing(9);
 
-  if (!iconPath.isEmpty() || !content.isEmpty()) {
-    auto* img = new PhotoLabel(iconPath, content, folderName, card);
-    img->setToolTip(content.isEmpty()
-                        ? folderName
-                        : folderName + QStringLiteral("（滚轮预览内容图，点击打开）"));
+  if (!iconPath.isEmpty()) {
+    auto* img = new PhotoLabel(iconPath, card);
+    img->setToolTip(folderName);
     h->addWidget(img, 0, Qt::AlignTop);
   }
 
@@ -645,9 +341,9 @@ void NscGalleryPanel::refresh()
   QDir().mkpath(cache);
   const QStringList enabled = enabledMods(mlPath);
 
-  // 重命名模组后同步 cache 目录名：缓存从 plugins/nsc_gallery_cache/<旧名>
-  // 迁到 <新名>，展示仍读 cache，PNG 原名不变。
-  nsc::syncGalleryCacheNames(mdir, enabled);
+  // 缓存文件夹与已安装模组严格同步：每个模组一个同名文件夹（空的也建），
+  // 已卸载的空文件夹清理；展示统一读 cache，图片/介绍原名不变。
+  nsc::syncGalleryCacheFolders(mdir);
 
   int shown = 0;
 
@@ -657,9 +353,8 @@ void NscGalleryPanel::refresh()
       continue;
     }
 
-    // 把介绍/图标/所有内容图移进 cache；显示统一读 cache。
-    QStringList content;
-    const QString cacheDir = harvestMod(modDir, cache, &content);
+    // 把介绍/模组图片移进 cache；显示统一读 cache。
+    const QString cacheDir = harvestMod(modDir, cache);
     const QString icon = coverInCache(cacheDir);
 
     nsc::ModInfo info;
@@ -668,10 +363,10 @@ void NscGalleryPanel::refresh()
       nsc::readModInfo(cacheDir, info);
     }
 
-    if (!info.valid() && icon.isEmpty() && content.isEmpty()) {
-      continue;  // 不是带介绍/图片的模组
+    if (!info.valid() && icon.isEmpty()) {
+      continue;  // 不是带介绍/图片的模组（空文件夹只同步，不展示卡片）
     }
-    m_row->addWidget(buildCard(name, icon, content, info));
+    m_row->addWidget(buildCard(name, icon, info));
     ++shown;
   }
 

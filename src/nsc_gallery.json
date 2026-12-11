@@ -1,8 +1,8 @@
 {
   "name": "NSC Mod Gallery",
   "author": "Icarus",
-  "version": "1.4.1",
-  "description": "MO2 底部固定画廊：展示已启用 NSC 模组的图标(mod_icon.png)与介绍(mod_config.ini)，全部移入 plugins/nsc_gallery_cache 并显示读 cache。缩略图 thumbnail.png 保持原名不改动。卡片图片滚轮预览内容图、点击弹出查看器；含多张图的文件夹有淡入淡出幻灯片。F2 切换显隐，中文介绍支持 GBK。",
+  "version": "1.4.2",
+  "description": "MO2 底部固定画廊：展示已启用 NSC 模组的图片(mod_icon.png / thumbnail.png)与介绍(mod_config.ini)，全部移入 plugins/nsc_gallery_cache 并显示读 cache。缓存文件夹与已安装模组严格同步（含空文件夹），PNG/json/ini 保持原名不改动。仅展示模组图片和介绍，无多图预览。F2 切换显隐，中文介绍支持 GBK。",
   "type": "plugin",
   "enabled": true
 }
