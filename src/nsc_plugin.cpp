@@ -285,7 +285,7 @@ QString NscInstaller::description() const
 
 MOBase::VersionInfo NscInstaller::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("4.8.3"));
+  return MOBase::VersionInfo(QStringLiteral("4.8.4"));
 }
 
 QList<MOBase::PluginSetting> NscInstaller::settings() const
@@ -759,12 +759,12 @@ bool NscInstaller::runCompileBeforeRun()
     logLine(QStringLiteral("  step2.8 compile OK"));
   }
 
-  // ---- 步骤 2.9：遮蔽已编译 ADD 的工作区 data/（防 VFS 碎片覆盖 CPK 整表）----
-  // 编译产物 CPK 已含合并后的完整全局表；此时若 MO2 VFS 仍散铺模组里
-  // Characters/*/data 与 Models/*/data 的原始碎片（1~4 条记录、指针未重定位），
-  // 会按同名路径覆盖 CPK 整表 → 黑屏、头像错乱、战斗参数（敌人可见/奥义判定）错误。
-  // 改名 .nsc_shadowed 后 VFS 不再路由；下轮 NscCompiler.exe 投影会自动还原。
-  shadowCompiledWorkspace();
+  // ---- ADD 目录不进 VFS：由 MO2 实例 ini 的 [VFSContentLayout] skip_dirs 负责 ----
+  // 用户硬性要求：ADD 类型 NSC 模组（含 character_config.ini/model_config.ini 的）
+  // 在 MO2 里只作为「编译目标标记」启用；其 Characters/Resources/Screenshots/Stages
+  // 四目录绝不能被 VFS 散铺进 data_win32，只读编译产物 CPK。
+  // 已废弃 4.8.3 的 shadowCompiledWorkspace 改名方案（用户明确不要 shadowed），
+  // 改由 skip_dirs="Characters;Resources;Screenshots;Stages" 在 VFS 层硬性排除。
 
   logLine(QStringLiteral("before-run: finished (NSC native compile via exe)"));
   return true;
