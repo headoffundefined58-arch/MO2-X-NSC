@@ -12,6 +12,7 @@
 #include <QTextStream>
 
 #include <algorithm>
+#include <QByteArrayView>
 
 namespace nsc {
 namespace {
@@ -68,6 +69,48 @@ QString findShallow(const QString& dir, const QString& fileName, int depth)
   return QString();
 }
 
+/// 严格 UTF-8 校验：返回 true 表示 ba 是合法 UTF-8（无残缺字节）。
+static bool isValidUtf8(const QByteArray& ba)
+{
+  const unsigned char* p = reinterpret_cast<const unsigned char*>(ba.constData());
+  int i = 0;
+  const int n = ba.size();
+  while (i < n) {
+    const unsigned char c = p[i];
+    if (c < 0x80) { ++i; continue; }
+    int need = 0;
+    unsigned int cp = 0;
+    if ((c & 0xE0) == 0xC0) { need = 1; cp = c & 0x1F; }
+    else if ((c & 0xF0) == 0xE0) { need = 2; cp = c & 0x0F; }
+    else if ((c & 0xF8) == 0xF0) { need = 3; cp = c & 0x07; }
+    else return false;
+    if (i + need >= n) return false;
+    for (int k = 1; k <= need; ++k) {
+      const unsigned char cc = p[i + k];
+      if ((cc & 0xC0) != 0x80) return false;
+      cp = (cp << 6) | (cc & 0x3F);
+    }
+    // 拒绝过长编码 / 代理区 / 超出 Unicode
+    if (need == 1 && cp < 0x80) return false;
+    if (need == 2 && cp < 0x800) return false;
+    if (need == 3 && cp < 0x10000) return false;
+    if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return false;
+    i += need + 1;
+  }
+  return true;
+}
+
+/// 按编码探测解码：UTF-8 合法则用 UTF-8，否则回退 GBK（中文 mod_config.ini 常见）。
+static QString decodeIni(const QByteArray& ba)
+{
+  if (isValidUtf8(ba)) return QString::fromUtf8(ba);
+#if defined(Q_OS_WIN)
+  return QString::fromLocal8Bit(ba);  // Windows 简体中文 locale = GBK
+#else
+  return QString::fromUtf8(ba);
+#endif
+}
+
 /// 解析 INI：只取 [ModManager] 段下的 key=value，大小写不敏感，值去两端空白。
 QMap<QString, QString> readSection(const QString& path, const QString& wanted)
 {
@@ -78,7 +121,7 @@ QMap<QString, QString> readSection(const QString& path, const QString& wanted)
   }
   QString section;
   while (!f.atEnd()) {
-    const QString raw = QString::fromUtf8(f.readLine());
+    const QString raw = decodeIni(f.readLine());
     const QString line = raw.trimmed();
     if (line.isEmpty() || line.startsWith(QLatin1Char(';')) ||
         line.startsWith(QLatin1Char('#'))) {
@@ -144,7 +187,7 @@ bool writeMo2Meta(const QString& modDir, const ModInfo& info)
   QString text;
   QFile rf(metaPath);
   if (rf.open(QIODevice::ReadOnly | QIODevice::Text)) {
-    text = QString::fromUtf8(rf.readAll());
+    text = decodeIni(rf.readAll());
     rf.close();
   }
   if (text.isEmpty()) {
