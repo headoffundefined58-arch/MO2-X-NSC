@@ -519,6 +519,13 @@ void NscInstaller::onInstallationEnd(MOBase::IPluginInstaller::EInstallResult re
     logLine(QStringLiteral("  metadata: ") + a);
   }
 
+  // 安装即把展示资产（介绍 ini/json + 图标/缩略 PNG）移入画廊缓存，
+  // 保持 PNG 原名、不动游戏数据目录；画廊展示时统一读 cache。
+  const QStringList galleryActs = nsc::harvestGalleryAssets(modDir);
+  for (const QString& a : galleryActs) {
+    logLine(QStringLiteral("  gallery: ") + a);
+  }
+
   compileModInPlace(modDir);
 }
 

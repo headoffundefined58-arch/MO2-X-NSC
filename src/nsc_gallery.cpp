@@ -644,6 +644,11 @@ void NscGalleryPanel::refresh()
   const QString cache = cacheRoot();
   QDir().mkpath(cache);
   const QStringList enabled = enabledMods(mlPath);
+
+  // 重命名模组后同步 cache 目录名：缓存从 plugins/nsc_gallery_cache/<旧名>
+  // 迁到 <新名>，展示仍读 cache，PNG 原名不变。
+  nsc::syncGalleryCacheNames(mdir, enabled);
+
   int shown = 0;
 
   for (const QString& name : enabled) {

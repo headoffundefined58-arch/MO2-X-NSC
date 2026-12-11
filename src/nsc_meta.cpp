@@ -1,10 +1,13 @@
 #include "nsc_meta.h"
 
 #include <QByteArray>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QFileInfoList>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMap>
 #include <QSaveFile>
 #include <QSet>
@@ -157,6 +160,31 @@ bool readModInfo(const QString& modDir, ModInfo& out)
 {
   const QString config = findShallow(modDir, QStringLiteral("mod_config.ini"), 3);
   if (config.isEmpty()) {
+    // 回退：读浅层 *.json（nsc_mod.json / info.json 等）作为介绍来源。
+    QDirIterator it(modDir, QStringList{QStringLiteral("*.json")},
+                    QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+      const QString j = it.next();
+      const QString rel = QDir(modDir).relativeFilePath(j);
+      if (rel.count(QLatin1Char('/')) > 1) {
+        continue;
+      }
+      QFile f(j);
+      if (!f.open(QIODevice::ReadOnly)) {
+        continue;
+      }
+      const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+      f.close();
+      ModInfo ji;
+      ji.name = o.value(QStringLiteral("name")).toString();
+      ji.description = o.value(QStringLiteral("description")).toString();
+      ji.author = o.value(QStringLiteral("author")).toString();
+      ji.version = o.value(QStringLiteral("version")).toString();
+      if (ji.valid()) {
+        out = ji;
+        return true;
+      }
+    }
     return false;
   }
   const QMap<QString, QString> kv = readSection(config, QStringLiteral("ModManager"));
@@ -278,6 +306,178 @@ QStringList applyMetadata(const QString& modDir)
   }
   if (ensureThumbnail(modDir)) {
     actions.append(QStringLiteral("thumbnail.png <- mod_icon.png"));
+  }
+  return actions;
+}
+
+// ---------------------------------------------------------------------------
+// 画廊缓存：安装时把「介绍 + 图标/缩略 PNG」搬进 plugins/nsc_gallery_cache/<模组名>/。
+// 只搬展示资产，不碰任何游戏数据目录；PNG 保持原名、按字节搬运、不改内容。
+// ---------------------------------------------------------------------------
+
+QString galleryCacheRoot()
+{
+  return QCoreApplication::applicationDirPath() +
+         QStringLiteral("/plugins/nsc_gallery_cache");
+}
+
+/// cache 目录名：模组目录名里对文件系统非法的字符替换成 '_'。
+static QString cacheKey(const QString& modName)
+{
+  QString out = modName;
+  for (const QChar c : {QChar('/'), QChar('\\'), QChar(':'), QChar('*'),
+                        QChar('?'), QChar('"'), QChar('<'), QChar('>'), QChar('|')}) {
+    out.replace(c, QLatin1Char('_'));
+  }
+  out = out.trimmed();
+  return out.isEmpty() ? QStringLiteral("mod") : out;
+}
+
+/// 复制校验后删源 = 移动。size 一致且 >0 才算成功，避免半截文件。
+static bool moveIntoCache(const QString& src, const QString& dst)
+{
+  const QFileInfo si(src);
+  if (!si.exists() || !si.isFile() || si.size() <= 0) {
+    return false;
+  }
+  if (!QFileInfo::exists(dst) || QFileInfo(dst).size() != si.size()) {
+    QFile::remove(dst);
+    if (!QFile::copy(src, dst)) {
+      return false;
+    }
+  }
+  const QFileInfo di(dst);
+  if (!di.exists() || di.size() != si.size() || di.size() <= 0) {
+    return false;
+  }
+  if (src != dst) {
+    QFile::setPermissions(src, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    if (QFile::remove(src)) {
+      return true;  // 真正移走了
+    }
+    return false;  // 复制成功但源删不掉（占用）：cache 有副本，展示无碍
+  }
+  return false;
+}
+
+QStringList harvestGalleryAssets(const QString& modDir)
+{
+  QStringList actions;
+  const QString modName = QFileInfo(modDir).fileName();
+  if (modName.isEmpty() || !QFileInfo(modDir).isDir()) {
+    return actions;
+  }
+  const QString cacheDir = galleryCacheRoot() + QLatin1Char('/') + cacheKey(modName);
+  QDir().mkpath(cacheDir);
+
+  // 介绍：优先 mod_config.ini，其次任意浅层 *.json（如 nsc_mod.json / info.json）。
+  const QString cfg = findShallow(modDir, QStringLiteral("mod_config.ini"), 3);
+  if (!cfg.isEmpty() &&
+      moveIntoCache(cfg, cacheDir + QStringLiteral("/mod_config.ini"))) {
+    actions.append(QStringLiteral("gallery: moved mod_config.ini"));
+  }
+  if (!QFileInfo::exists(cacheDir + QStringLiteral("/mod_config.ini"))) {
+    // 没有 ini 时，找模组根/浅层的介绍 json 并搬入，保持原名。
+    QDirIterator it(modDir, QStringList{QStringLiteral("*.json")},
+                    QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+      const QString j = it.next();
+      const QString rel = QDir(modDir).relativeFilePath(j);
+      // 只取浅层（不含 '/' 或仅 1 层），跳过深层游戏数据。
+      if (rel.count(QLatin1Char('/')) > 1) {
+        continue;
+      }
+      bool inData = false;
+      for (const QString& seg : rel.split(QLatin1Char('/'))) {
+        if (knownDirs().contains(seg.toLower())) {
+          inData = true;
+          break;
+        }
+      }
+      if (inData) {
+        continue;
+      }
+      if (moveIntoCache(j, cacheDir + QLatin1Char('/') + QFileInfo(j).fileName())) {
+        actions.append(QStringLiteral("gallery: moved ") + QFileInfo(j).fileName());
+      }
+    }
+  }
+
+  // 图标：mod_icon.png / thumbnail.png，保持原名。
+  for (const QString& png : {QStringLiteral("mod_icon.png"),
+                             QStringLiteral("thumbnail.png")}) {
+    const QString src = findShallow(modDir, png, 3);
+    if (!src.isEmpty() &&
+        moveIntoCache(src, cacheDir + QLatin1Char('/') + png)) {
+      actions.append(QStringLiteral("gallery: moved ") + png);
+    }
+  }
+  return actions;
+}
+
+QStringList syncGalleryCacheNames(const QString& modsDir,
+                                  const QStringList& enabled)
+{
+  QStringList actions;
+  const QString root = galleryCacheRoot();
+  if (!QFileInfo(root).isDir()) {
+    return actions;
+  }
+  // 现存的模组目录名集合（不只启用的，重命名后旧缓存要能对应到新目录）。
+  QSet<QString> liveKeys;
+  QDirIterator mods(modsDir, QDir::Dirs | QDir::NoDotAndDotDot,
+                    QDirIterator::NoIteratorFlags);
+  while (mods.hasNext()) {
+    liveKeys.insert(cacheKey(QFileInfo(mods.next()).fileName()));
+  }
+
+  // 遍历 cache 子目录；名字在 liveKeys 里 = 正常。否则尝试按内容匹配重命名。
+  QDirIterator caches(root, QDir::Dirs | QDir::NoDotAndDotDot,
+                      QDirIterator::NoIteratorFlags);
+  while (caches.hasNext()) {
+    const QString cacheDir = caches.next();
+    const QString oldKey = QFileInfo(cacheDir).fileName();
+    if (liveKeys.contains(oldKey)) {
+      continue;
+    }
+    // 孤儿缓存：读其中的 nsc_mod.json name 字段或 ini ModName，找同名新模组目录。
+    QString owner;
+    const QString ini = cacheDir + QStringLiteral("/mod_config.ini");
+    if (QFileInfo::exists(ini)) {
+      const QMap<QString, QString> kv = readSection(ini, QStringLiteral("ModManager"));
+      owner = valueOf(kv, QStringLiteral("ModName"));
+    }
+    if (owner.isEmpty()) {
+      QDirIterator js(cacheDir, QStringList{QStringLiteral("*.json")}, QDir::Files);
+      while (js.hasNext()) {
+        QFile f(js.next());
+        if (!f.open(QIODevice::ReadOnly)) {
+          continue;
+        }
+        const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+        f.close();
+        if (o.contains(QStringLiteral("name"))) {
+          owner = o.value(QStringLiteral("name")).toString();
+          break;
+        }
+      }
+    }
+    // 在 live 模组里按目录名 / nsc_mod.json name 找归属，唯一命中才重命名。
+    QString target;
+    int hits = 0;
+    for (const QString& name : liveKeys) {
+      if (!owner.isEmpty() && name == cacheKey(owner)) {
+        target = name;
+        ++hits;
+      }
+    }
+    if (hits == 1 && target != oldKey) {
+      const QString dst = root + QLatin1Char('/') + target;
+      if (!QFileInfo::exists(dst) && QDir().rename(cacheDir, dst)) {
+        actions.append(QStringLiteral("gallery cache renamed: ") + oldKey +
+                       QStringLiteral(" -> ") + target);
+      }
+    }
   }
   return actions;
 }

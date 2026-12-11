@@ -33,4 +33,17 @@ bool ensureThumbnail(const QString& modDir);
 /// 组合：读配置 → 写 meta.ini → 生成缩略图。返回人类可读的动作描述（供日志）。
 QStringList applyMetadata(const QString& modDir);
 
+/// 画廊缓存根目录：<MO2 程序目录>/plugins/nsc_gallery_cache。
+QString galleryCacheRoot();
+
+/// 把模组的展示资产（介绍 ini/json + 图标/缩略 PNG）移入画廊缓存目录。
+/// 安装时与展示时都会调用，幂等。PNG 保持原名，只搬运不改内容。
+/// cache 目录名与模组目录名同步（sanitize 后）。返回人类可读动作描述。
+QStringList harvestGalleryAssets(const QString& modDir);
+
+/// 重命名同步：把 cache 下已无对应模组的旧目录，按名字匹配重命名到新模组目录名。
+/// 供画廊 refresh 调用。返回人类可读动作描述。
+QStringList syncGalleryCacheNames(const QString& modsDir,
+                                  const QStringList& enabledMods);
+
 }  // namespace nsc
