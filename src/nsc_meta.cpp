@@ -334,12 +334,16 @@ static QString cacheKey(const QString& modName)
   return out.isEmpty() ? QStringLiteral("mod") : out;
 }
 
-/// 复制校验后删源 = 移动。size 一致且 >0 才算成功，避免半截文件。
+/// 复制校验到 cache；源文件必须保留。
+/// mod_config.ini 是 NSC 编译识别 CHAR/COSTUME 的依据，移走会让 ADD 漏编并闪退。
 static bool moveIntoCache(const QString& src, const QString& dst)
 {
   const QFileInfo si(src);
   if (!si.exists() || !si.isFile() || si.size() <= 0) {
     return false;
+  }
+  if (src == dst) {
+    return true;
   }
   if (!QFileInfo::exists(dst) || QFileInfo(dst).size() != si.size()) {
     QFile::remove(dst);
@@ -348,17 +352,7 @@ static bool moveIntoCache(const QString& src, const QString& dst)
     }
   }
   const QFileInfo di(dst);
-  if (!di.exists() || di.size() != si.size() || di.size() <= 0) {
-    return false;
-  }
-  if (src != dst) {
-    QFile::setPermissions(src, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    if (QFile::remove(src)) {
-      return true;  // 真正移走了
-    }
-    return false;  // 复制成功但源删不掉（占用）：cache 有副本，展示无碍
-  }
-  return false;
+  return di.exists() && di.isFile() && di.size() == si.size() && di.size() > 0;
 }
 
 QStringList harvestGalleryAssets(const QString& modDir)
@@ -375,7 +369,7 @@ QStringList harvestGalleryAssets(const QString& modDir)
   const QString cfg = findShallow(modDir, QStringLiteral("mod_config.ini"), 3);
   if (!cfg.isEmpty() &&
       moveIntoCache(cfg, cacheDir + QStringLiteral("/mod_config.ini"))) {
-    actions.append(QStringLiteral("gallery: moved mod_config.ini"));
+    actions.append(QStringLiteral("gallery: copied mod_config.ini"));
   }
   if (!QFileInfo::exists(cacheDir + QStringLiteral("/mod_config.ini"))) {
     // 没有 ini 时，找模组根/浅层的介绍 json 并搬入，保持原名。
@@ -399,7 +393,7 @@ QStringList harvestGalleryAssets(const QString& modDir)
         continue;
       }
       if (moveIntoCache(j, cacheDir + QLatin1Char('/') + QFileInfo(j).fileName())) {
-        actions.append(QStringLiteral("gallery: moved ") + QFileInfo(j).fileName());
+        actions.append(QStringLiteral("gallery: copied ") + QFileInfo(j).fileName());
       }
     }
   }
@@ -410,7 +404,7 @@ QStringList harvestGalleryAssets(const QString& modDir)
     const QString src = findShallow(modDir, png, 3);
     if (!src.isEmpty() &&
         moveIntoCache(src, cacheDir + QLatin1Char('/') + png)) {
-      actions.append(QStringLiteral("gallery: moved ") + png);
+      actions.append(QStringLiteral("gallery: copied ") + png);
     }
   }
   return actions;
