@@ -613,7 +613,9 @@ bool NscInstaller::confirmAndCompile()
       //   右上角×/Esc -> 不编译且不运行游戏（返回 false 阻止 MO2 启动）
       // QMessageBox 点 × / Esc 返回 QDialog::Rejected(0)，与 Yes/No 的 role 值都不同。
       QMessageBox box(QMessageBox::Question, QStringLiteral("NSC 模组启动确认"),
-                      QString(),
+                      QStringLiteral("已启用以下需要编译的 NSC 模组：\n  ")
+                          + addMods.join(QStringLiteral("\n  "))
+                          + QStringLiteral("\n\n是否继续（编译后进游戏）？"),
                       QMessageBox::Yes | QMessageBox::No);
       QCheckBox cb(QStringLiteral("记住该选项（仅本次 MO2 会话有效）"));
       box.setCheckBox(&cb);
