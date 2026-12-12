@@ -606,14 +606,25 @@ bool NscInstaller::confirmAndCompile()
       logLine(QStringLiteral("before-run: remembered choice=%1 (this session)")
                   .arg(proceed ? QStringLiteral("yes") : QStringLiteral("no")));
     } else {
+      // 三态确认：
+      //   是(Y)     -> 编译后运行游戏
+      //   否(N)     -> 不编译，沿用上轮旧文件直接运行游戏
+      //   取消/×/Esc -> 不编译且不运行游戏（返回 false 阻止 MO2 启动）
+      // QMessageBox 右上角 × 与 Esc 都会返回 Cancel(Rejected) role，
+      // 与显式的「取消」按钮等价，因此三者天然统一。
       QMessageBox box(QMessageBox::Question, QStringLiteral("NSC 模组启动确认"),
                       QStringLiteral("已启用以下需要编译的 NSC 模组：\n  ")
                           + addMods.join(QStringLiteral("\n  "))
-                          + QStringLiteral("\n\n是否继续（编译后进游戏）？"),
-                      QMessageBox::Yes | QMessageBox::No);
+                          + QStringLiteral("\n\n是=编译后进游戏；否=沿用旧文件进游戏；取消=不启动游戏"),
+                      QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel);
       QCheckBox cb(QStringLiteral("记住该选项（仅本次 MO2 会话有效）"));
       box.setCheckBox(&cb);
-      proceed = (box.exec() == QMessageBox::Yes);
+      int answer = box.exec();
+      if (answer == QMessageBox::Cancel) {
+        logLine(QStringLiteral("before-run: dialog cancelled -> abort game launch"));
+        return false;  // ×/Esc/取消：不编译、不运行
+      }
+      proceed = (answer == QMessageBox::Yes);
       if (cb.isChecked()) remembered = proceed ? 1 : 0;
     }
   } else {
