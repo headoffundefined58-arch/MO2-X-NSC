@@ -18,6 +18,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMessageBox>
+#include <QDialog>
 #include <QCheckBox>
 #include <QProcess>
 #include <QStringList>
@@ -620,12 +621,14 @@ bool NscInstaller::confirmAndCompile()
       QCheckBox cb(QStringLiteral("记住该选项（仅本次 MO2 会话有效）"));
       box.setCheckBox(&cb);
       int answer = box.exec();
-      if (answer == QMessageBox::Cancel) {
+      // 点 × / Esc 时 QDialog 返回 Rejected(0)，与 Cancel 按钮值不同，必须一并识别。
+      // 取消分支绝不写 remembered ——「记住」只对 是/否 有效。
+      if (answer == QMessageBox::Cancel || answer == QDialog::Rejected) {
         logLine(QStringLiteral("before-run: dialog cancelled -> abort game launch"));
-        return false;  // ×/Esc/取消：不编译、不运行
+        return false;  // ×/Esc/取消：不编译、不运行，且不记忆
       }
       proceed = (answer == QMessageBox::Yes);
-      if (cb.isChecked()) remembered = proceed ? 1 : 0;
+      if (cb.isChecked()) remembered = proceed ? 1 : 0;  // 只记 是/否
     }
   } else {
     logLine(QStringLiteral("before-run: no enabled ADD, skip confirm"));
