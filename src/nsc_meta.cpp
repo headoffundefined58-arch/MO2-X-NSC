@@ -305,9 +305,6 @@ QStringList applyMetadata(const QString& modDir)
   if (writeMo2Meta(modDir, info)) {
     actions.append(QStringLiteral("meta.ini <- mod_config.ini"));
   }
-  if (ensureThumbnail(modDir)) {
-    actions.append(QStringLiteral("thumbnail.png <- mod_icon.png"));
-  }
   return actions;
 }
 
@@ -334,16 +331,12 @@ static QString cacheKey(const QString& modName)
   return out.isEmpty() ? QStringLiteral("mod") : out;
 }
 
-/// 复制校验到 cache；源文件必须保留。
-/// mod_config.ini 是 NSC 编译识别 CHAR/COSTUME 的依据，移走会让 ADD 漏编并闪退。
+/// 复制校验后删源 = 移动。size 一致且 >0 才算成功，避免半截文件。
 static bool moveIntoCache(const QString& src, const QString& dst)
 {
   const QFileInfo si(src);
   if (!si.exists() || !si.isFile() || si.size() <= 0) {
     return false;
-  }
-  if (src == dst) {
-    return true;
   }
   if (!QFileInfo::exists(dst) || QFileInfo(dst).size() != si.size()) {
     QFile::remove(dst);
@@ -352,7 +345,17 @@ static bool moveIntoCache(const QString& src, const QString& dst)
     }
   }
   const QFileInfo di(dst);
-  return di.exists() && di.isFile() && di.size() == si.size() && di.size() > 0;
+  if (!di.exists() || di.size() != si.size() || di.size() <= 0) {
+    return false;
+  }
+  if (src != dst) {
+    QFile::setPermissions(src, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    if (QFile::remove(src)) {
+      return true;  // 真正移走了
+    }
+    return false;  // 复制成功但源删不掉（占用）：cache 有副本，展示无碍
+  }
+  return false;
 }
 
 QStringList harvestGalleryAssets(const QString& modDir)
@@ -369,7 +372,7 @@ QStringList harvestGalleryAssets(const QString& modDir)
   const QString cfg = findShallow(modDir, QStringLiteral("mod_config.ini"), 3);
   if (!cfg.isEmpty() &&
       moveIntoCache(cfg, cacheDir + QStringLiteral("/mod_config.ini"))) {
-    actions.append(QStringLiteral("gallery: copied mod_config.ini"));
+    actions.append(QStringLiteral("gallery: moved mod_config.ini"));
   }
   if (!QFileInfo::exists(cacheDir + QStringLiteral("/mod_config.ini"))) {
     // 没有 ini 时，找模组根/浅层的介绍 json 并搬入，保持原名。
@@ -393,7 +396,7 @@ QStringList harvestGalleryAssets(const QString& modDir)
         continue;
       }
       if (moveIntoCache(j, cacheDir + QLatin1Char('/') + QFileInfo(j).fileName())) {
-        actions.append(QStringLiteral("gallery: copied ") + QFileInfo(j).fileName());
+        actions.append(QStringLiteral("gallery: moved ") + QFileInfo(j).fileName());
       }
     }
   }
@@ -404,7 +407,7 @@ QStringList harvestGalleryAssets(const QString& modDir)
     const QString src = findShallow(modDir, png, 3);
     if (!src.isEmpty() &&
         moveIntoCache(src, cacheDir + QLatin1Char('/') + png)) {
-      actions.append(QStringLiteral("gallery: copied ") + png);
+      actions.append(QStringLiteral("gallery: moved ") + png);
     }
   }
   return actions;
@@ -431,9 +434,7 @@ QStringList syncGalleryCacheFolders(const QString& modsDir)
     }
   }
 
-  // 2) 孤儿缓存文件夹（对应模组已卸载）：
-  //    有内容则尝试按介绍归属迁到仍存在的同名新模组；迁不了就保留原样，
-  //    绝不删除可能存着用户 PNG/介绍的目录（同步只增不毁用户数据）。
+  // 2) 孤儿缓存文件夹：模组已卸载/改名，缓存同样删除，保持与 modlist 严格同步。
   QDirIterator caches(root, QDir::Dirs | QDir::NoDotAndDotDot,
                       QDirIterator::NoIteratorFlags);
   while (caches.hasNext()) {
@@ -442,53 +443,9 @@ QStringList syncGalleryCacheFolders(const QString& modsDir)
     if (liveKeys.contains(oldKey)) {
       continue;
     }
-    // 空文件夹：模组已不在，直接清理，保持与安装状态严格同步。
-    if (QDir(cacheDir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty()) {
-      if (QDir().rmdir(cacheDir)) {
-        actions.append(QStringLiteral("gallery cache empty folder removed: ") + oldKey);
-      }
-      continue;
+    if (QDir(cacheDir).removeRecursively()) {
+      actions.append(QStringLiteral("gallery cache folder removed: ") + oldKey);
     }
-    // 非空：读介绍归属（json name / ini ModName），唯一命中新模组才整体改名。
-    QString owner;
-    const QString ini = cacheDir + QStringLiteral("/mod_config.ini");
-    if (QFileInfo::exists(ini)) {
-      const QMap<QString, QString> kv = readSection(ini, QStringLiteral("ModManager"));
-      owner = valueOf(kv, QStringLiteral("ModName"));
-    }
-    if (owner.isEmpty()) {
-      QDirIterator js(cacheDir, QStringList{QStringLiteral("*.json")}, QDir::Files);
-      while (js.hasNext()) {
-        QFile f(js.next());
-        if (!f.open(QIODevice::ReadOnly)) {
-          continue;
-        }
-        const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
-        f.close();
-        if (o.contains(QStringLiteral("name"))) {
-          owner = o.value(QStringLiteral("name")).toString();
-          break;
-        }
-      }
-    }
-    QString target;
-    int hits = 0;
-    if (!owner.isEmpty()) {
-      for (const QString& key : liveKeys) {
-        if (key == cacheKey(owner)) {
-          target = key;
-          ++hits;
-        }
-      }
-    }
-    if (hits == 1 && target != oldKey) {
-      const QString dst = root + QLatin1Char('/') + target;
-      if (!QFileInfo::exists(dst) && QDir().rename(cacheDir, dst)) {
-        actions.append(QStringLiteral("gallery cache renamed: ") + oldKey +
-                       QStringLiteral(" -> ") + target);
-      }
-    }
-    // 其余非空孤儿保留：宁可多留一个目录，也不误删用户图片/介绍。
   }
   return actions;
 }

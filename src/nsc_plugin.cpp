@@ -716,6 +716,16 @@ bool NscInstaller::runCompileBeforeRun()
   // ---- 原生步骤 1：展开嵌套归档（zip 里套 .nsc）——MO2 只解最外层。----
   const QStringList enabled = nsc::Prepare::enabledMods(base, profile);
   logLine(QStringLiteral("  step1 expandNested: %1 enabled mods").arg(enabled.size()));
+
+  // 画廊缓存与 modlist 严格同步：新增模组建空目录，删除模组连内容一起清掉。
+  // 缓存目录名用 sanitize 后的 modlist 名；不影响游戏数据，也不生成 thumbnail.png。
+  const QStringList cacheSync = nsc::syncGalleryCacheFolders(base + QStringLiteral("/mods"));
+  if (!cacheSync.isEmpty()) {
+    logLine(QStringLiteral("  gallery cache sync: %1 action(s)").arg(cacheSync.count()));
+    for (const QString& a : cacheSync.mid(0, 12)) {
+      logLine(QStringLiteral("    ") + a);
+    }
+  }
   int expanded = 0;
   for (const QString& name : enabled) {
     const QString modDir = base + QStringLiteral("/mods/") + name;
@@ -746,6 +756,7 @@ bool NscInstaller::runCompileBeforeRun()
   logLine(QStringLiteral("  step2 done (%1 actions)").arg(layoutActions.count()));
   int payloadMods = 0;
   int metaMods = 0;
+  int galleryMods = 0;
   logLine(QStringLiteral("  step2.5 preparePayload: begin"));
   for (const QString& name : enabled) {
     const QString modDir = base + QStringLiteral("/mods/") + name;
@@ -755,6 +766,16 @@ bool NscInstaller::runCompileBeforeRun()
     logLine(QStringLiteral("    payload[") + name + QStringLiteral("] begin"));
     preparePayload(modDir, QStringLiteral("before-run"));
     logLine(QStringLiteral("    payload[") + name + QStringLiteral("] done"));
+
+    // 启动前补齐画廊缓存：把模组里遗漏的 mod_config.ini / mod_icon.png 移入 cache。
+    // 画廊只认 cache 里的介绍和图片；这里幂等补一次，安装时漏掉的也能显示。
+    const QStringList galleryActs = nsc::harvestGalleryAssets(modDir);
+    if (!galleryActs.isEmpty()) {
+      ++galleryMods;
+      for (const QString& a : galleryActs.mid(0, 6)) {
+        logLine(QStringLiteral("  gallery[%1]: %2").arg(name, a));
+      }
+    }
 
     // 已装模组补写作者信息：安装钩子只覆盖「新装」的那一次，旧 mod 或
     // 手动拷进来的 mod 没走过。启动前幂等补一次，MO2 列表即可显示
@@ -768,9 +789,10 @@ bool NscInstaller::runCompileBeforeRun()
     }
     ++payloadMods;
   }
-  logLine(QStringLiteral("  payload: checked %1 enabled mod(s), metadata on %2")
+  logLine(QStringLiteral("  payload: checked %1 enabled mod(s), metadata on %2, gallery on %3")
               .arg(payloadMods)
-              .arg(metaMods));
+              .arg(metaMods)
+              .arg(galleryMods));
 
   // ---- 步骤 2.8：交给 NSC 编译工具（NscCompiler.exe，反射 NSC 原生编译）----
   // 用户要求：编译全部交给 NSC，算法/速度必须与 NSC 管理器一致。插件只负责
