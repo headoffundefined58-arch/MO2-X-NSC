@@ -18,7 +18,6 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMessageBox>
-#include <QDialog>
 #include <QCheckBox>
 #include <QProcess>
 #include <QStringList>
@@ -607,11 +606,6 @@ bool NscInstaller::confirmAndCompile()
       logLine(QStringLiteral("before-run: remembered choice=%1 (this session)")
                   .arg(proceed ? QStringLiteral("yes") : QStringLiteral("no")));
     } else {
-      // 两个按钮 + 右上角 ×：
-      //   是(Y)   -> 编译后运行游戏
-      //   否(N)   -> 不编译，沿用上轮旧文件直接运行游戏
-      //   右上角×/Esc -> 不编译且不运行游戏（返回 false 阻止 MO2 启动）
-      // QMessageBox 点 × / Esc 返回 QDialog::Rejected(0)，与 Yes/No 的 role 值都不同。
       QMessageBox box(QMessageBox::Question, QStringLiteral("NSC 模组启动确认"),
                       QStringLiteral("已启用以下需要编译的 NSC 模组：\n  ")
                           + addMods.join(QStringLiteral("\n  "))
@@ -619,14 +613,25 @@ bool NscInstaller::confirmAndCompile()
                       QMessageBox::Yes | QMessageBox::No);
       QCheckBox cb(QStringLiteral("记住该选项（仅本次 MO2 会话有效）"));
       box.setCheckBox(&cb);
-      int answer = box.exec();
-      // 取消分支绝不写 remembered ——「记住」只对 是/否 有效。
-      if (answer == QDialog::Rejected) {
-        logLine(QStringLiteral("before-run: dialog cancelled -> abort game launch"));
-        return false;  // ×/Esc：不编译、不运行，且不记忆
+      // 三种结果必须彻底分开：
+      //   是(Yes)      -> 编译后进游戏
+      //   否(No)       -> 不编译，沿用旧产物直接进游戏
+      //   右上角×/Esc  -> 取消启动（不编译也不进游戏）
+      // 不用 exec() 返回值区分 ×：QMessageBox 只有 Yes|No 时，×/Esc 可能被映射成
+      // 某个按钮角色，单看 answer 分不清「否」和「×」，旧代码正是把 × 当成否照常进游戏。
+      // 改用 clickedButton()：只有真正点了按钮才非空；点×/Esc 关闭时为空。
+      const int answer = box.exec();
+      if (box.clickedButton() == box.button(QMessageBox::Yes)) {
+        proceed = true;
+      } else if (box.clickedButton() == box.button(QMessageBox::No)) {
+        proceed = false;
+      } else {
+        // × / Esc / 其它无按钮关闭：取消启动，且不写 remembered（「记住」只对 是/否 有效）。
+        logLine(QStringLiteral("before-run: dialog cancelled (answer=%1) -> abort game launch")
+                    .arg(answer));
+        return false;
       }
-      proceed = (answer == QMessageBox::Yes);
-      if (cb.isChecked()) remembered = proceed ? 1 : 0;  // 只记 是/否
+      if (cb.isChecked()) remembered = proceed ? 1 : 0;
     }
   } else {
     logLine(QStringLiteral("before-run: no enabled ADD, skip confirm"));
