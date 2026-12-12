@@ -66,8 +66,8 @@ set_target_properties(nsc_plugin PROPERTIES
     CXX_STANDARD_REQUIRED ON
     AUTOMOC ON)
 
-# nsc_plugin.json 只作为 Q_PLUGIN_METADATA(FILE ...) 的编译期输入，
-# 元数据已内嵌进 DLL；不再向构建目录/部署目录复制外部 json —— 插件只需一个 DLL。
+# nsc_plugin.json / nsc_gallery.json 只作为 Q_PLUGIN_METADATA(FILE ...) 的编译期输入，
+# 元数据已内嵌进 DLL；不向构建目录/部署目录复制外部 json —— 插件只需 DLL。
 
 # ---------------------------------------------------------------------------
 # 第二个插件：nsc_gallery.dll（IPluginTool）
@@ -93,12 +93,6 @@ set_target_properties(nsc_gallery PROPERTIES
     CXX_STANDARD 20
     CXX_STANDARD_REQUIRED ON
     AUTOMOC ON)
-
-add_custom_command(TARGET nsc_gallery POST_BUILD
-    COMMAND "${CMAKE_COMMAND}" -E copy
-            "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_gallery.json"
-            "$<TARGET_FILE_DIR:nsc_gallery>/nsc_gallery.json"
-    VERBATIM)
 
 # ---------------------------------------------------------------------------
 # 离线 golden test：headless exe，只链接 nsc_cpk.cpp（生效序列化路径），

@@ -17,9 +17,13 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QAbstractButton>
 #include <QMessageBox>
 #include <QCheckBox>
+#include <QCloseEvent>
+#include <QKeyEvent>
 #include <QProcess>
+#include <QWidget>
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QTextStream>
@@ -54,6 +58,44 @@ bool suffixIn(const QString& fileName, const QStringList& suffixes)
 {
   return suffixes.contains(QFileInfo(fileName).suffix().toLower());
 }
+
+// QMessageBox 在只有 Yes/No 两个按钮时，窗口右上角 × / Esc 关闭会被 Qt
+// 映射成 Rejected，clickedButton() 有时还会残留成 No；仅看 exec() 或
+// clickedButton() 无法可靠区分「用户点否」和「用户取消」。
+// 这里显式截获 closeEvent / Esc，只要是系统关闭就标记为取消，
+// 由 confirmAndCompile() 走 abort game launch，绝不启动游戏。
+class NscConfirmBox : public QMessageBox
+{
+public:
+  explicit NscConfirmBox(
+      QMessageBox::Icon icon, const QString& title, const QString& text,
+      QMessageBox::StandardButtons buttons = QMessageBox::NoButton,
+      QWidget* parent = nullptr,
+      Qt::WindowFlags flags = Qt::Dialog | Qt::MSWindowsFixedSizeDialogHint)
+      : QMessageBox(icon, title, text, buttons, parent, flags), m_cancelled(false)
+  {
+  }
+
+  bool cancelledByUser() const { return m_cancelled; }
+
+protected:
+  void closeEvent(QCloseEvent* event) override
+  {
+    m_cancelled = true;
+    QMessageBox::closeEvent(event);
+  }
+
+  void keyPressEvent(QKeyEvent* event) override
+  {
+    if (event && event->key() == Qt::Key_Escape) {
+      m_cancelled = true;
+    }
+    QMessageBox::keyPressEvent(event);
+  }
+
+private:
+  bool m_cancelled;
+};
 
 // 日志固定在 MO2 根目录（插件 DLL 所在 exe 目录），不再写死 E: 盘。
 QString beforeRunLogPath()
@@ -285,7 +327,7 @@ QString NscInstaller::description() const
 
 MOBase::VersionInfo NscInstaller::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("4.8.6"));
+  return MOBase::VersionInfo(QStringLiteral("4.8.7"));
 }
 
 QList<MOBase::PluginSetting> NscInstaller::settings() const
@@ -606,29 +648,39 @@ bool NscInstaller::confirmAndCompile()
       logLine(QStringLiteral("before-run: remembered choice=%1 (this session)")
                   .arg(proceed ? QStringLiteral("yes") : QStringLiteral("no")));
     } else {
-      QMessageBox box(QMessageBox::Question, QStringLiteral("NSC 模组启动确认"),
-                      QStringLiteral("已启用以下需要编译的 NSC 模组：\n  ")
-                          + addMods.join(QStringLiteral("\n  "))
-                          + QStringLiteral("\n\n是否继续（编译后进游戏）？"),
-                      QMessageBox::Yes | QMessageBox::No);
+      NscConfirmBox box(QMessageBox::Question, QStringLiteral("NSC 模组启动确认"),
+                        QStringLiteral("已启用以下需要编译的 NSC 模组：\n  ")
+                            + addMods.join(QStringLiteral("\n  "))
+                            + QStringLiteral("\n\n是否继续（编译后进游戏）？"),
+                        QMessageBox::Yes | QMessageBox::No);
       QCheckBox cb(QStringLiteral("记住该选项（仅本次 MO2 会话有效）"));
       box.setCheckBox(&cb);
       // 三种结果必须彻底分开：
       //   是(Yes)      -> 编译后进游戏
       //   否(No)       -> 不编译，沿用旧产物直接进游戏
       //   右上角×/Esc  -> 取消启动（不编译也不进游戏）
-      // 不用 exec() 返回值区分 ×：QMessageBox 只有 Yes|No 时，×/Esc 可能被映射成
-      // 某个按钮角色，单看 answer 分不清「否」和「×」，旧代码正是把 × 当成否照常进游戏。
-      // 改用 clickedButton()：只有真正点了按钮才非空；点×/Esc 关闭时为空。
+      // 实测：只靠 exec() / clickedButton() 不可靠——Qt 会把 ×/Esc 关闭映射成
+      // Rejected，clickedButton() 还可能残留成 No，导致实际走成「否」并启动游戏。
+      // NscConfirmBox 显式记录系统关闭/Esc，这里优先判断它。
       const int answer = box.exec();
-      if (box.clickedButton() == box.button(QMessageBox::Yes)) {
+      QAbstractButton* clicked = box.clickedButton();
+      const QString clickedText =
+          clicked ? clicked->text() : QStringLiteral("<none>");
+      if (box.cancelledByUser() || clicked == nullptr) {
+        // × / Esc / 其它无按钮关闭：取消启动，且不写 remembered（「记住」只对 是/否 有效）。
+        logLine(QStringLiteral("before-run: dialog cancelled (answer=%1 clicked=%2) -> abort game launch")
+                    .arg(answer)
+                    .arg(clickedText));
+        return false;
+      }
+      if (clicked == box.button(QMessageBox::Yes)) {
         proceed = true;
-      } else if (box.clickedButton() == box.button(QMessageBox::No)) {
+      } else if (clicked == box.button(QMessageBox::No)) {
         proceed = false;
       } else {
-        // × / Esc / 其它无按钮关闭：取消启动，且不写 remembered（「记住」只对 是/否 有效）。
-        logLine(QStringLiteral("before-run: dialog cancelled (answer=%1) -> abort game launch")
-                    .arg(answer));
+        logLine(QStringLiteral("before-run: dialog cancelled (answer=%1 clicked=%2) -> abort game launch")
+                    .arg(answer)
+                    .arg(clickedText));
         return false;
       }
       if (cb.isChecked()) remembered = proceed ? 1 : 0;
