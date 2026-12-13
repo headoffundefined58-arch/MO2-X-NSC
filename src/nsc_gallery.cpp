@@ -58,9 +58,9 @@ QString sanitizeKey(const QString& s)
   return out.isEmpty() ? QStringLiteral("mod") : out;
 }
 
-/// 把模组的介绍/图标复制进 cache（源文件保留，与 nsc_meta 一致）。
+/// 把模组的介绍/展示图片复制进 cache（源文件保留，与 nsc_meta 一致）。
 /// mod_config.ini 必须留在模组目录，否则 NSC 重新编译会漏掉 ADD 并闪退。
-/// 只复制两个展示资产：mod_config.ini / mod_icon.png，原名不改。
+/// 展示图片包括 *.png / *.jpg / *.jpeg，原名不改。
 /// 不生成/复制 thumbnail.png（用户明确不要）；不碰 nsc_mod.json（加载判据）。
 /// 返回 cache 目录。
 QString harvestMod(const QString& modDir, const QString& cacheRoot)
@@ -76,28 +76,38 @@ QString harvestMod(const QString& modDir, const QString& cacheRoot)
     QFile::copy(cfg, cfgDst);
   }
 
-  // 2) mod_icon.png（模组图标）：复制进 cache，保留原名——不改名、不重建。
-  const QString icon = modDir + QStringLiteral("/mod_icon.png");
-  const QString iconDst = cacheDir + QStringLiteral("/mod_icon.png");
-  if (QFileInfo::exists(icon) && !QFileInfo::exists(iconDst)) {
-    QFile::copy(icon, iconDst);
+  // 2) 展示图片：*.png / *.jpg / *.jpeg，全部按原名复制进 cache。
+  // 不生成/复制 thumbnail.png；不碰 nsc_mod.json。
+  for (const QString& src : nsc::shallowGalleryImages(modDir)) {
+    const QString dst = cacheDir + QLatin1Char('/') + QFileInfo(src).fileName();
+    if (!QFileInfo::exists(dst)) {
+      QFile::copy(src, dst);
+    }
   }
-
-  // 不生成 thumbnail.png：用户只要 mod_config.ini + mod_icon.png 两个文件。
   return cacheDir;
 }
 
-/// 找卡片封面：优先 mod_icon.png，其次 thumbnail.png（都在 cache 里，保持原名）。
+/// 找卡片封面：优先 mod_icon.* / thumbnail.*，否则 cache 里任意 PNG/JPG/JPEG。
+/// 只读 cache，保持原名；不生成缩略图。
 QString coverInCache(const QString& cacheDir)
 {
-  for (const QString& name :
-       {QStringLiteral("mod_icon.png"), QStringLiteral("thumbnail.png")}) {
-    const QString p = cacheDir + QLatin1Char('/') + name;
-    if (QFileInfo::exists(p)) {
-      return p;
+  const QDir d(cacheDir);
+  const QStringList files =
+      d.entryList(QStringList{QStringLiteral("*.png"), QStringLiteral("*.jpg"),
+                              QStringLiteral("*.jpeg")},
+                  QDir::Files | QDir::Readable, QDir::Name);
+  const QStringList preferred{
+      QStringLiteral("mod_icon.png"), QStringLiteral("mod_icon.jpg"),
+      QStringLiteral("mod_icon.jpeg"), QStringLiteral("thumbnail.png"),
+      QStringLiteral("thumbnail.jpg"), QStringLiteral("thumbnail.jpeg")};
+  for (const QString& name : preferred) {
+    for (const QString& f : files) {
+      if (f.compare(name, Qt::CaseInsensitive) == 0) {
+        return d.absoluteFilePath(f);
+      }
     }
   }
-  return QString();
+  return files.isEmpty() ? QString() : d.absoluteFilePath(files.first());
 }
 
 QFont cjkFont(const QFont& base)
@@ -132,7 +142,7 @@ QString elide(const QString& text, int cjkChars, const QFont& font)
   return fm.elidedText(t, Qt::ElideRight, maxPx);
 }
 
-/// 图片显示区：只显示模组图片（mod_icon.png / thumbnail.png），无滚轮预览、无多图查看器。
+/// 图片显示区：显示 cache 中的模组展示图（PNG/JPG/JPEG），无滚轮预览、无多图查看器。
 class PhotoLabel : public QLabel
 {
  public:

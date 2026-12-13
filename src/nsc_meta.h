@@ -36,9 +36,14 @@ QStringList applyMetadata(const QString& modDir);
 /// 画廊缓存根目录：<MO2 程序目录>/plugins/nsc_gallery_cache。
 QString galleryCacheRoot();
 
-/// 把模组的展示资产（介绍 ini/json + 图标 PNG）移入画廊缓存目录。
-/// 安装时调用，幂等。PNG 保持原名，只搬运不改内容；不生成 thumbnail.png。
-/// cache 目录名与模组目录名同步（sanitize 后）。返回人类可读动作描述。
+/// 模组浅层（最多 3 层，跳过数据目录）的展示图片：*.png / *.jpg / *.jpeg。
+/// 返回完整路径，按目录顺序排序；只收集展示图，不碰游戏数据目录。
+QStringList shallowGalleryImages(const QString& modDir);
+
+/// 把模组的展示资产（介绍 ini/json + *.png/*.jpg/*.jpeg）复制进画廊缓存目录。
+/// 安装时调用，幂等。图片保持原名，只复制不改名、不生成 thumbnail.png。
+/// 从不处理 nsc_mod.json（加载判据）。cache 目录名与模组目录名同步（sanitize 后）。
+/// 返回人类可读动作描述。
 QStringList harvestGalleryAssets(const QString& modDir);
 
 /// 文件夹同步：cache 下每个已安装模组一个同名文件夹（空的也建）；

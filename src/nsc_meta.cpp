@@ -73,6 +73,51 @@ QString findShallow(const QString& dir, const QString& fileName, int depth)
   return QString();
 }
 
+/// 画廊展示图：根目录或浅层子目录（最多 depth 层）里的 *.png / *.jpg / *.jpeg。
+/// 跳过 knownDirs（数据目录）和 reserved 目录，避免把游戏素材当预览图。
+static void collectShallowImages(const QString& dir, int depth, QStringList& out)
+{
+  if (depth < 0 || !QFileInfo(dir).isDir()) {
+    return;
+  }
+  const QDir d(dir);
+  const QStringList names =
+      d.entryList(QStringList{QStringLiteral("*.png"), QStringLiteral("*.jpg"),
+                              QStringLiteral("*.jpeg")},
+                  QDir::Files | QDir::Readable, QDir::Name);
+  for (const QString& name : names) {
+    out.append(d.absoluteFilePath(name));
+  }
+  if (depth == 0) {
+    return;
+  }
+  const QFileInfoList subs =
+      d.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+  for (const QFileInfo& s : subs) {
+    const QString n = s.fileName().toLower();
+    if (isReserved(n) || knownDirs().contains(n)) {
+      continue;
+    }
+    collectShallowImages(s.absoluteFilePath(), depth - 1, out);
+  }
+}
+
+QStringList shallowGalleryImages(const QString& modDir)
+{
+  QStringList out;
+  QSet<QString> seen;  // 缓存里按文件名存放，浅层同名只取第一个。
+  collectShallowImages(modDir, 3, out);
+  QStringList unique;
+  for (const QString& p : out) {
+    const QString key = QFileInfo(p).fileName().toLower();
+    if (!seen.contains(key)) {
+      seen.insert(key);
+      unique.append(p);
+    }
+  }
+  return unique;
+}
+
 /// 严格 UTF-8 校验：返回 true 表示 ba 是合法 UTF-8（无残缺字节）。
 static bool isValidUtf8(const QByteArray& ba)
 {
@@ -309,8 +354,9 @@ QStringList applyMetadata(const QString& modDir)
 }
 
 // ---------------------------------------------------------------------------
-// 画廊缓存：安装时把「介绍 + 图标/缩略 PNG」搬进 plugins/nsc_gallery_cache/<模组名>/。
-// 只搬展示资产，不碰任何游戏数据目录；PNG 保持原名、按字节搬运、不改内容。
+// 画廊缓存：安装时把「介绍 + 展示图片」复制进 plugins/nsc_gallery_cache/<模组名>/。
+// 展示图片包括 *.png / *.jpg / *.jpeg，保持原名；不生成 thumbnail.png。
+// 只处理展示资产，不碰任何游戏数据目录，也不碰 nsc_mod.json。
 // ---------------------------------------------------------------------------
 
 QString galleryCacheRoot()
@@ -401,11 +447,13 @@ QStringList harvestGalleryAssets(const QString& modDir)
     }
   }
 
-  // 图标：只复制 mod_icon.png，保持原名。不生成/复制 thumbnail.png。
-  const QString iconSrc = findShallow(modDir, QStringLiteral("mod_icon.png"), 3);
-  if (!iconSrc.isEmpty() &&
-      moveIntoCache(iconSrc, cacheDir + QStringLiteral("/mod_icon.png"))) {
-    actions.append(QStringLiteral("gallery: copied mod_icon.png"));
+  // 展示图片：*.png / *.jpg / *.jpeg，全部按原名复制进 cache。
+  // 不生成/复制 thumbnail.png；不碰 nsc_mod.json。
+  for (const QString& imgSrc : shallowGalleryImages(modDir)) {
+    const QString name = QFileInfo(imgSrc).fileName();
+    if (moveIntoCache(imgSrc, cacheDir + QLatin1Char('/') + name)) {
+      actions.append(QStringLiteral("gallery: copied ") + name);
+    }
   }
   return actions;
 }
