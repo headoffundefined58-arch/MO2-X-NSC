@@ -331,12 +331,16 @@ static QString cacheKey(const QString& modName)
   return out.isEmpty() ? QStringLiteral("mod") : out;
 }
 
-/// 复制校验后删源 = 移动。size 一致且 >0 才算成功，避免半截文件。
+/// 复制校验到 cache；源文件必须保留。
+/// mod_config.ini 是 NSC 编译识别 CHAR/COSTUME 的依据，移走会让 ADD 漏编并闪退。
 static bool moveIntoCache(const QString& src, const QString& dst)
 {
   const QFileInfo si(src);
   if (!si.exists() || !si.isFile() || si.size() <= 0) {
     return false;
+  }
+  if (src == dst) {
+    return true;
   }
   if (!QFileInfo::exists(dst) || QFileInfo(dst).size() != si.size()) {
     QFile::remove(dst);
@@ -345,17 +349,7 @@ static bool moveIntoCache(const QString& src, const QString& dst)
     }
   }
   const QFileInfo di(dst);
-  if (!di.exists() || di.size() != si.size() || di.size() <= 0) {
-    return false;
-  }
-  if (src != dst) {
-    QFile::setPermissions(src, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    if (QFile::remove(src)) {
-      return true;  // 真正移走了
-    }
-    return false;  // 复制成功但源删不掉（占用）：cache 有副本，展示无碍
-  }
-  return false;
+  return di.exists() && di.isFile() && di.size() == si.size() && di.size() > 0;
 }
 
 QStringList harvestGalleryAssets(const QString& modDir)
@@ -380,6 +374,12 @@ QStringList harvestGalleryAssets(const QString& modDir)
                     QDir::Files, QDirIterator::Subdirectories);
     while (it.hasNext()) {
       const QString j = it.next();
+      // nsc_mod.json 是模组加载判据（kind:add / needsCpk 等），绝不能搬走。
+      // 移走会让 ADD 在禁用→启用后失去加载方式 → 选人闪退。
+      if (QFileInfo(j).fileName().compare(QStringLiteral("nsc_mod.json"),
+                                          Qt::CaseInsensitive) == 0) {
+        continue;
+      }
       const QString rel = QDir(modDir).relativeFilePath(j);
       // 只取浅层（不含 '/' 或仅 1 层），跳过深层游戏数据。
       if (rel.count(QLatin1Char('/')) > 1) {
@@ -443,8 +443,12 @@ QStringList syncGalleryCacheFolders(const QString& modsDir)
     if (liveKeys.contains(oldKey)) {
       continue;
     }
-    if (QDir(cacheDir).removeRecursively()) {
-      actions.append(QStringLiteral("gallery cache folder removed: ") + oldKey);
+    // 只删空文件夹。非空目录里可能有用户的介绍/图片，绝不递归删除——
+    // 之前 removeRecursively 把展示文件连同目录一起删掉，导致画廊黑屏无文本。
+    if (QDir(cacheDir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty()) {
+      if (QDir().rmdir(cacheDir)) {
+        actions.append(QStringLiteral("gallery cache empty folder removed: ") + oldKey);
+      }
     }
   }
   return actions;

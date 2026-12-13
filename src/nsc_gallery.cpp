@@ -58,32 +58,28 @@ QString sanitizeKey(const QString& s)
   return out.isEmpty() ? QStringLiteral("mod") : out;
 }
 
-/// 把模组的介绍/图标/缩略图移进 cache（与 nsc_meta::harvestGalleryAssets 一致）。
-/// 只搬运展示资产：mod_config.ini / mod_icon.png / thumbnail.png，保留原名。
-/// 不再收集任何“内容图 / 多 PNG”。thumbnail.png 只复制、保持原名（MO2 用）。
-/// 返回 cache 目录。
+/// 把模组的介绍/图标/缩略图复制进 cache（源文件保留，与 nsc_meta 一致）。
+/// mod_config.ini 必须留在模组目录，否则 NSC 重新编译会漏掉 ADD 并闪退。
+/// 只复制展示资产：mod_config.ini / mod_icon.png / thumbnail.png，保留原名。
+/// 不碰 nsc_mod.json（加载判据）。返回 cache 目录。
 QString harvestMod(const QString& modDir, const QString& cacheRoot)
 {
   const QString cacheDir =
       cacheRoot + QLatin1Char('/') + sanitizeKey(QFileInfo(modDir).fileName());
   QDir().mkpath(cacheDir);
 
-  // 1) mod_config.ini（介绍）：移入 cache，保留原名。
+  // 1) mod_config.ini（介绍）：复制进 cache，源文件必须保留（编译判据）。
   const QString cfg = modDir + QStringLiteral("/mod_config.ini");
   const QString cfgDst = cacheDir + QStringLiteral("/mod_config.ini");
   if (QFileInfo::exists(cfg) && !QFileInfo::exists(cfgDst)) {
     QFile::copy(cfg, cfgDst);
-    QFile::setPermissions(cfg, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    QFile::remove(cfg);
   }
 
-  // 2) mod_icon.png（模组图标）：移入 cache，保留原名——不改名、不重建。
+  // 2) mod_icon.png（模组图标）：复制进 cache，保留原名——不改名、不重建。
   const QString icon = modDir + QStringLiteral("/mod_icon.png");
   const QString iconDst = cacheDir + QStringLiteral("/mod_icon.png");
   if (QFileInfo::exists(icon) && !QFileInfo::exists(iconDst)) {
     QFile::copy(icon, iconDst);
-    QFile::setPermissions(icon, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    QFile::remove(icon);
   }
 
   // 3) thumbnail.png：MO2 列表封面，只复制、保持原名，绝不改名/删除。
