@@ -102,7 +102,7 @@ static void collectShallowImages(const QString& dir, int depth, QStringList& out
   }
 }
 
-QStringList shallowGalleryImages(const QString& modDir)
+static QStringList collectGalleryImages(const QString& modDir)
 {
   QStringList out;
   QSet<QString> seen;  // 缓存里按文件名存放，浅层同名只取第一个。
@@ -201,6 +201,11 @@ QString valueOf(const QMap<QString, QString>& map, const QString& key)
 }
 
 }  // namespace
+
+QStringList shallowGalleryImages(const QString& modDir)
+{
+  return collectGalleryImages(modDir);
+}
 
 bool readModInfo(const QString& modDir, ModInfo& out)
 {
