@@ -58,10 +58,11 @@ QString sanitizeKey(const QString& s)
   return out.isEmpty() ? QStringLiteral("mod") : out;
 }
 
-/// 把模组的介绍/图标/缩略图复制进 cache（源文件保留，与 nsc_meta 一致）。
+/// 把模组的介绍/图标复制进 cache（源文件保留，与 nsc_meta 一致）。
 /// mod_config.ini 必须留在模组目录，否则 NSC 重新编译会漏掉 ADD 并闪退。
-/// 只复制展示资产：mod_config.ini / mod_icon.png / thumbnail.png，保留原名。
-/// 不碰 nsc_mod.json（加载判据）。返回 cache 目录。
+/// 只复制两个展示资产：mod_config.ini / mod_icon.png，原名不改。
+/// 不生成/复制 thumbnail.png（用户明确不要）；不碰 nsc_mod.json（加载判据）。
+/// 返回 cache 目录。
 QString harvestMod(const QString& modDir, const QString& cacheRoot)
 {
   const QString cacheDir =
@@ -82,12 +83,7 @@ QString harvestMod(const QString& modDir, const QString& cacheRoot)
     QFile::copy(icon, iconDst);
   }
 
-  // 3) thumbnail.png：MO2 列表封面，只复制、保持原名，绝不改名/删除。
-  const QString thumbSrc = modDir + QStringLiteral("/thumbnail.png");
-  const QString thumbDst = cacheDir + QStringLiteral("/thumbnail.png");
-  if (QFileInfo::exists(thumbSrc) && !QFileInfo::exists(thumbDst)) {
-    QFile::copy(thumbSrc, thumbDst);  // 不删源：MO2 需要它显示列表缩略图
-  }
+  // 不生成 thumbnail.png：用户只要 mod_config.ini + mod_icon.png 两个文件。
   return cacheDir;
 }
 

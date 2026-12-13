@@ -401,14 +401,11 @@ QStringList harvestGalleryAssets(const QString& modDir)
     }
   }
 
-  // 图标：mod_icon.png / thumbnail.png，保持原名。
-  for (const QString& png : {QStringLiteral("mod_icon.png"),
-                             QStringLiteral("thumbnail.png")}) {
-    const QString src = findShallow(modDir, png, 3);
-    if (!src.isEmpty() &&
-        moveIntoCache(src, cacheDir + QLatin1Char('/') + png)) {
-      actions.append(QStringLiteral("gallery: moved ") + png);
-    }
+  // 图标：只复制 mod_icon.png，保持原名。不生成/复制 thumbnail.png。
+  const QString iconSrc = findShallow(modDir, QStringLiteral("mod_icon.png"), 3);
+  if (!iconSrc.isEmpty() &&
+      moveIntoCache(iconSrc, cacheDir + QStringLiteral("/mod_icon.png"))) {
+    actions.append(QStringLiteral("gallery: copied mod_icon.png"));
   }
   return actions;
 }
