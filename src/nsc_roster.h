@@ -22,6 +22,18 @@ struct Entry {
   bool isAdd() const { return !modDir.isEmpty(); }
 };
 
+/// 原版选人表的一行：一个 CSP_code 在某页某格的某个时装序号。
+struct VanillaRow {
+  QByteArray code;
+  int page = -1;
+  int slot = -1;
+  int costume = 0;
+};
+
+/// 从内嵌的完整 NSC/NS4 原版 characterSelectParam_vanilla.xfbin 读所有行，
+/// 供编辑器按原版顺序显示 0..7 页的头像、角色码与时装列表。
+QList<VanillaRow> vanillaRows(const QString& game);
+
 /// 一个 CSP_code 的显式分配（来自 ini 的 [code] section）。
 /// page/slot/costume = -1 表示该字段未在 ini 中显式给出。
 struct Assign {
@@ -63,9 +75,11 @@ QStringList configDirsOf(const QString& modDir);
 /// 只有 EnableRosterChange=true 且 Page>=0、Slot>0 才算有效。找到返回 true。
 bool explicitSlotForFrag(const QString& frag, int& page, int& slot);
 
-/// 从工具链的原版 characterSelectParam.xfbin 读所有已占用的 (page,costume0 slot)。
-/// 供编辑器给 ADD 分配空槽时避让——绝不能沿用 ADD 碎片里写死的冲突位置。
-QSet<QPair<int, int>> vanillaOccupiedSlots(const QString& basePath);
+/// 返回原版已占用的所有 (page,costume0 slot)：工具链表 + 内嵌的完整 NSC 表。
+/// 工具链 NSC 表缺 9nns00(P7/S12)，只靠它会把 ADD 分到原版角色头上。
+/// 供编辑器给 ADD 分配空槽/校验拖拽时避让——绝不沿用 ADD 碎片写死的位置。
+QSet<QPair<int, int>> vanillaOccupiedSlots(const QString& basePath,
+                                            const QString& game = QString());
 
 /// 在 0..pages-1 页 × slot 1..24 中找第一个未被原版占用、且未被 used 占用的
 /// 空 (page,slot)。slot 从 1 开始、跳过 lastSlot（最后一格，用户已知冲突）。
