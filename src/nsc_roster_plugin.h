@@ -21,7 +21,7 @@ class NscRosterEditor;
 /// MO2「工具」下拉菜单里的角色名单编辑器（唯一入口）。
 /// 实现 IPluginTool，因此出现在 MO2 工具栏「工具」菜单，点击即打开。
 /// 不注册任何快捷键。只服务 NSC / NS4 两款游戏。
-class NscRosterPlugin : public QObject, public MOBase::IPluginTool
+class NscRosterPlugin : public MOBase::IPluginTool
 {
   Q_OBJECT
   Q_INTERFACES(MOBase::IPlugin MOBase::IPluginTool)

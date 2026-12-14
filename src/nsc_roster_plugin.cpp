@@ -8,6 +8,7 @@
 NscRosterPlugin::NscRosterPlugin([[maybe_unused]] QObject* parent)
     : MOBase::IPluginTool()
 {
+  Q_UNUSED(parent);
 }
 
 bool NscRosterPlugin::init(MOBase::IOrganizer* organizer)
