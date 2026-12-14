@@ -97,7 +97,7 @@ set_target_properties(nsc_gallery PROPERTIES
     AUTOMOC ON)
 
 # ---------------------------------------------------------------------------
-# 第三个插件：nsc_roster.dll —— F3 角色名单编辑器（仅 NSC/NS4）。
+# 第三个插件：nsc_roster.dll —— MO2 工具菜单角色名单编辑器（仅 NSC/NS4）。
 # 与 nsc_plugin 共用 nsc_roster.cpp（数据层），自带拖拽 UI。
 # ---------------------------------------------------------------------------
 add_library(nsc_roster MODULE
@@ -107,7 +107,8 @@ add_library(nsc_roster MODULE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_roster_editor.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_roster.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_roster.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_icons.qrc")
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_icons.qrc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_vanilla.qrc")
 target_include_directories(nsc_roster PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/uibase/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/uibase/src/game_features"
