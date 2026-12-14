@@ -794,19 +794,16 @@ bool NscInstaller::runCompileBeforeRun()
               .arg(metaMods)
               .arg(galleryMods));
 
-  // ---- 步骤 2.8：交给 NSC 编译工具（NscCompiler.exe，反射 NSC 原生编译）----
-  // 用户要求：编译全部交给 NSC，算法/速度必须与 NSC 管理器一致。插件只负责
-  // 把启用的 ADD 模组交给工具。exe 放 MO2 程序根，路径写死在程序根目录。
+  // ---- 步骤 2.8：纯 C++ 编译（Cpk::compile，零 .NET 依赖）----
+  // 发布目标：最终用户不需要安装 .NET 10。NSC_ModManager.dll 本体是 .NET 10
+  // 托管 WPF 程序集，只要经由 NscCompiler.exe 反射调用它，就绕不开 .NET 10。
+  // 插件内置的 Cpk::compile() 用原生 C++ 复刻官方 2.0.1.1 编译流程（26 张表
+  // 合并 + characode/icon/选人表 + YACpkTool 打包 4 个 CPK + gfx patch），
+  // 只依赖随工具链分发的 YACpkTool.exe / CpkMaker.dll（.NET Framework 4.x，
+  // Windows 自带）。这里直接走这条路径，不再启动任何 .NET 10 程序。
   {
     const QString appDir = QCoreApplication::applicationDirPath();
-    const QString exe = appDir + QStringLiteral("/NscCompiler.exe");
     const QString gameRoot = gameRootPath();
-    if (!QFileInfo::exists(exe)) {
-      logLine(QStringLiteral("  step2.8 FAIL: compiler not found: ") + exe);
-      QMessageBox::critical(nullptr, QStringLiteral("NSC 编译失败"),
-          QStringLiteral("找不到编译工具：\n%1\n\n已阻止游戏启动。").arg(exe));
-      return false;
-    }
     if (gameRoot.isEmpty()) {
       logLine(QStringLiteral("  step2.8 FAIL: game root unresolved"));
       QMessageBox::critical(nullptr, QStringLiteral("NSC 编译失败"),
@@ -814,47 +811,40 @@ bool NscInstaller::runCompileBeforeRun()
       return false;
     }
 
-    logLine(QStringLiteral("  step2.8 compile via NscCompiler.exe (NSC native)"));
-    logLine(QStringLiteral("    exe=%1 game=%2 base=%3 profile=%4")
-                .arg(exe, gameRoot, base, profile));
+    // 固定 CPK 模板（resources_modmanager / cpk_assets）由部署时放到
+    // mod-tools/official_output；缺失时 compile() 只记 error，不伪造空 CPK。
+    const QString stagingRoot = base + QStringLiteral("/_nsc_staging");
+    const QString compileBackup = appDir + QStringLiteral("/mod-tools/nsc-mo2/compile");
+    QDir().mkpath(compileBackup);
 
-    QProcess proc;
-    proc.setProgram(exe);
-    proc.setArguments(QStringList() << gameRoot << base << profile);
-    proc.setWorkingDirectory(appDir);
-    proc.setProcessChannelMode(QProcess::MergedChannels);
-    proc.start();
-    if (!proc.waitForStarted(10000)) {
-      logLine(QStringLiteral("    compile FAIL: exe did not start: ") + proc.errorString());
+    logLine(QStringLiteral("  step2.8 compile via Cpk::compile (pure C++, no .NET)"));
+    logLine(QStringLiteral("    game=%1 base=%2 profile=%3")
+                .arg(gameRoot, base, profile));
+
+    nsc::Cpk::Result cr =
+        nsc::Cpk::compile(base, profile, stagingRoot, compileBackup, gameRoot);
+    for (const QString& e : cr.errors) {
+      logLine(QStringLiteral("    [compile] ") + e);
+    }
+    if (!cr.ok) {
+      logLine(QStringLiteral("  step2.8 FAIL: Cpk::compile returned !ok"));
       QMessageBox::critical(nullptr, QStringLiteral("NSC 编译失败"),
-          QStringLiteral("编译工具无法启动：\n%1\n\n已阻止游戏启动。").arg(proc.errorString()));
+          QStringLiteral("编译失败，已阻止游戏启动，避免用错误产物进入游戏。\n\n详情见 MO2 实例 _nsc_before_run.log。"));
       return false;
     }
-    const bool finished = proc.waitForFinished(5 * 60 * 1000);
-    const QByteArray out = proc.readAllStandardOutput();
-    const QString outText = QString::fromLocal8Bit(out);
-    const QStringList outLines = outText.split(QLatin1Char('\n'));
-    for (int i = 0; i < outLines.size() && i < 60; ++i) {
-      if (!outLines.at(i).trimmed().isEmpty())
-        logLine(QStringLiteral("    [nsc] ") + outLines.at(i).trimmed());
-    }
-    if (!finished) {
-      logLine(QStringLiteral("    compile FAIL: timeout (5min), killing exe"));
-      proc.kill();
-      proc.waitForFinished(2000);
+
+    // compile() 只写 staging；发布到游戏根 moddingapi/mods/base_game。
+    QStringList pubErrors;
+    if (!nsc::Cpk::publishStagingToGameRoot(gameRoot, stagingRoot, &pubErrors)) {
+      for (const QString& e : pubErrors) logLine(QStringLiteral("    [publish] ") + e);
+      logLine(QStringLiteral("  step2.8 FAIL: publish staging -> game root"));
       QMessageBox::critical(nullptr, QStringLiteral("NSC 编译失败"),
-          QStringLiteral("编译超时（5 分钟），已阻止游戏启动。\n详情见 nsc_compiler.log。"));
+          QStringLiteral("编译产物发布失败，已阻止游戏启动。\n\n详情见 MO2 实例 _nsc_before_run.log。"));
       return false;
     }
-    const int code = proc.exitCode();
-    logLine(QStringLiteral("    compile exit code=%1").arg(code));
-    if (code != 0) {
-      logLine(QStringLiteral("    compile FAIL: exit code != 0"));
-      QMessageBox::critical(nullptr, QStringLiteral("NSC 编译失败"),
-          QStringLiteral("NSC 编译失败（退出码 %1）。\n已阻止游戏启动，避免用错误产物进入游戏。\n\n详情见 MO2 根目录 nsc_compiler.log。").arg(code));
-      return false;
-    }
-    logLine(QStringLiteral("  step2.8 compile OK"));
+    logLine(QStringLiteral("  step2.8 compile OK (adds=%1, records=%2, tables=%3, assets=%4)")
+                .arg(cr.addMods).arg(cr.recordsAdded)
+                .arg(cr.tablesStaged).arg(cr.assetsScattered));
   }
 
   // ---- ADD 目录不进 VFS：由 MO2 实例 ini 的 [VFSContentLayout] skip_dirs 负责 ----

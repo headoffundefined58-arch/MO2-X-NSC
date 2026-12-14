@@ -994,10 +994,11 @@ QStringList nscEnabledMods(const QString& basePath)
   return out;
 }
 
-/// 【4.6.4 编译判据】ADD 类 NSC 模组的唯一身份标记 = 作者资产/角色文件夹
-/// （Resources/ 或 Characters/）里带一个 moddingapi 文件夹；这个文件夹里
-/// 装的是 ModdingAPI 的 param/*.xfbin 覆盖表，NSC 编译后原样落到游戏根
-/// moddingapi/mods/base_game（源码 TitleViewModel.cs:1757-1772）。
+/// 【编译判据】与 NscCompiler.exe 完全一致：ADD 类 NSC 模组的身份标记 =
+/// 模组根的 nsc_mod.json 里 "kind":"add" 且 "needsCpk":true；同时必须有
+/// character_config.ini / model_config.ini（新忍者注册数据）。
+/// 旧判据（Resources/Characters 下有 moddingapi 文件夹）已废弃：实测纲手、
+/// 佩恩等 ADD 不带该文件夹但仍参与 NSC 原生编译，用旧判据会漏编。
 /// 判据 = MO2 modlist 启用 且 有该标记。非 ADD（散铺替换类、时装模型类）
 /// 一律不进编译，只由 VFS 散铺 layer 处理。
 QStringList addTypeMods(const QString& basePath, const QString& profile)
@@ -1006,14 +1007,35 @@ QStringList addTypeMods(const QString& basePath, const QString& profile)
   for (const QString& name : enabledMods(basePath, profile)) {
     const QString md = basePath + QStringLiteral("/mods/") + name;
     if (!QFileInfo(md).isDir()) continue;
+
+    // 主判据：nsc_mod.json kind=add && needsCpk=true（浅层，模组根）。
     bool isAdd = false;
-    for (const QString& top : {QStringLiteral("Resources"),
-                               QStringLiteral("Characters")}) {
-      QDirIterator it(md + QLatin1Char('/') + top,
-                      QStringList{QStringLiteral("moddingapi")},
-                      QDir::Dirs | QDir::NoDotAndDotDot,
-                      QDirIterator::Subdirectories);
-      if (it.hasNext()) { isAdd = true; break; }
+    QFile meta(md + QStringLiteral("/nsc_mod.json"));
+    if (meta.open(QIODevice::ReadOnly)) {
+      const QByteArray j = meta.readAll();
+      const bool kindAdd = j.contains("\"kind\"") &&
+          QByteArray(j).replace(' ', "").contains("\"kind\":\"add\"");
+      const bool needsCpk = j.contains("\"needsCpk\"") &&
+          QByteArray(j).replace(' ', "").contains("\"needsCpk\":true");
+      isAdd = kindAdd && needsCpk;
+    }
+    // 必须有新忍者注册数据；纯散铺模组即便误标 add 也不参与编译。
+    if (isAdd) {
+      const bool hasCfg =
+          QFileInfo::exists(md + QStringLiteral("/character_config.ini")) ||
+          QFileInfo::exists(md + QStringLiteral("/model_config.ini"));
+      if (!hasCfg) isAdd = false;
+    }
+    // 兼容旧模组：没有 nsc_mod.json 但带 moddingapi 文件夹 + 注册数据的，仍视为 ADD。
+    if (!isAdd && !QFileInfo::exists(md + QStringLiteral("/nsc_mod.json"))) {
+      for (const QString& top : {QStringLiteral("Resources"),
+                                 QStringLiteral("Characters")}) {
+        QDirIterator it(md + QLatin1Char('/') + top,
+                        QStringList{QStringLiteral("moddingapi")},
+                        QDir::Dirs | QDir::NoDotAndDotDot,
+                        QDirIterator::Subdirectories);
+        if (it.hasNext()) { isAdd = true; break; }
+      }
     }
     if (isAdd && !out.contains(md)) out.append(md);
   }
