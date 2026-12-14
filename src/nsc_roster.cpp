@@ -208,6 +208,45 @@ bool rosterChangeEnabled(const QString& iniPath)
   return v.compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0 || v == QStringLiteral("1");
 }
 
+QList<VanillaRow> vanillaRows(const QString& game)
+{
+  QList<VanillaRow> out;
+  const bool ns4 = game.compare(QStringLiteral("NS4"), Qt::CaseInsensitive) == 0;
+  const QString res = ns4 ? QStringLiteral(":/nsc/vanilla/NS4.xfbin")
+                          : QStringLiteral(":/nsc/vanilla/NSC.xfbin");
+  QFile f(res);
+  if (!f.open(QIODevice::ReadOnly)) return out;
+  const QByteArray b = f.readAll();
+  f.close();
+
+  int sof = -1, n = 0;
+  for (int s = 0x100; s + 16 <= b.size() && s < 0x400; s += 4) {
+    const quint32 v = le32(b, s);
+    if (v == 1000 || v == 1001 || v == 1002) {
+      const quint32 c = le32(b, s + 4);
+      if (c > 0 && c < 40000) { sof = s; n = int(c); break; }
+    }
+  }
+  if (sof < 0) return out;
+
+  // NSC 记录 0x140B；NS4 记录 216B，首字段都是指向 CSP_code 的相对指针。
+  const int recSize = ns4 ? 216 : 0x140;
+  const int ent = sof + 0x10;
+  for (int i = 0; i < n; ++i) {
+    const int e = ent + i * recSize;
+    if (e + recSize > b.size()) break;
+    const QByteArray code = recordCode(b, e);
+    if (code.isEmpty()) continue;
+    VanillaRow row;
+    row.code = code;
+    row.page = int(le32(b, e + 0x08));
+    row.slot = int(le32(b, e + 0x0C));
+    row.costume = int(le32(b, e + 0x10));
+    out.append(row);
+  }
+  return out;
+}
+
 QMap<QByteArray, Assign> readAssignments(const QString& modDir, const QString& game)
 {
   QMap<QByteArray, Assign> out;
@@ -420,46 +459,16 @@ QList<Entry> listAddEntries(const QString& basePath, const QString& profile,
   return out;
 }
 
-QSet<QPair<int, int>> vanillaOccupiedSlots(const QString& basePath)
+QSet<QPair<int, int>> vanillaOccupiedSlots(const QString& basePath, const QString& game)
 {
+  Q_UNUSED(basePath);
   QSet<QPair<int, int>> out;
-  // 工具链原版表：<MO2根>/nsc-toolchain/ParamFiles/NSC/characterSelectParam.xfbin
-  // basePath 是实例根（<MO2>/NARUTO X BORUTO），MO2 根 = 其父目录。
-  const QFileInfo bi(basePath);
-  const QStringList cands{
-      bi.absolutePath() + QStringLiteral("/nsc-toolchain/ParamFiles/NSC/characterSelectParam.xfbin"),
-      basePath + QStringLiteral("/nsc-toolchain/ParamFiles/NSC/characterSelectParam.xfbin")};
-  QString path;
-  for (const QString& c : cands) {
-    if (QFileInfo::exists(c)) { path = c; break; }
-  }
-  if (path.isEmpty()) return out;
-
-  QFile f(path);
-  if (!f.open(QIODevice::ReadOnly)) return out;
-  const QByteArray b = f.readAll();
-  f.close();
-
-  int sof = -1, n = 0;
-  for (int s = 0x100; s + 16 <= b.size() && s < 0x400; s += 4) {
-    const quint32 v = le32(b, s);
-    if (v == 1000 || v == 1001 || v == 1002) {
-      const quint32 c = le32(b, s + 4);
-      if (c > 0 && c < 40000) { sof = s; n = int(c); break; }
-    }
-  }
-  if (sof < 0) return out;
-
-  const int ent = sof + 0x10;
-  constexpr int REC = 0x140;
-  for (int i = 0; i < n; ++i) {
-    const int e = ent + i * REC;
-    if (e + REC > b.size()) break;
-    const int page = int(le32(b, e + 0x08));
-    const int slot = int(le32(b, e + 0x0C));
-    const int costume = int(le32(b, e + 0x10));
-    // 只把 costume 0 的记录视为「占格」——同一格的多套服装不算多占。
-    if (costume == 0 && page >= 0 && slot > 0) out.insert(qMakePair(page, slot));
+  const bool ns4 = game.compare(QStringLiteral("NS4"), Qt::CaseInsensitive) == 0;
+  // 直接用内嵌完整原版表：NSC 含工具链表缺的 9nns00(P7/S12)。
+  // NSC 只把 costume0 算占格；NS4 多套服装共用一格，所有行都算占格。
+  for (const auto& row : vanillaRows(game)) {
+    if (row.page < 0 || row.slot <= 0) continue;
+    if (ns4 || row.costume == 0) out.insert(qMakePair(row.page, row.slot));
   }
   return out;
 }
