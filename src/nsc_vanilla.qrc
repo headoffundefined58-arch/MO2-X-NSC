@@ -1,0 +1,6 @@
+<RCC>
+  <qresource prefix="/nsc/vanilla">
+    <file alias="NSC.xfbin">vanilla/NSC.xfbin</file>
+    <file alias="NS4.xfbin">vanilla/NS4.xfbin</file>
+  </qresource>
+</RCC>
