@@ -1021,10 +1021,15 @@ QStringList addTypeMods(const QString& basePath, const QString& profile)
       isAdd = kindAdd && needsCpk;
     }
     // 必须有新忍者注册数据；纯散铺模组即便误标 add 也不参与编译。
+    // 注意：注册 ini 不在模组根，而在 Characters/<id>/ 或 Models/<id>/ 深层，
+    // 必须递归查找（实测 5 个 ADD 全在深层，浅层判据导致 adds=0 编译全空）。
     if (isAdd) {
-      const bool hasCfg =
-          QFileInfo::exists(md + QStringLiteral("/character_config.ini")) ||
-          QFileInfo::exists(md + QStringLiteral("/model_config.ini"));
+      bool hasCfg = false;
+      QDirIterator cit(md,
+                       QStringList{QStringLiteral("character_config.ini"),
+                                   QStringLiteral("model_config.ini")},
+                       QDir::Files, QDirIterator::Subdirectories);
+      while (cit.hasNext()) { hasCfg = true; break; }
       if (!hasCfg) isAdd = false;
     }
     // 兼容旧模组：没有 nsc_mod.json 但带 moddingapi 文件夹 + 注册数据的，仍视为 ADD。
@@ -2582,8 +2587,11 @@ Result compile(const QString& basePath, const QString& profile,
   // 官方固定 CPK（resources_modmanager / cpk_assets）：内容与模组无关，
   // 从本地官方产物模板幂等复制到 staging。模板缺失时不伪造空 CPK。
   {
-    const QStringList tpls = {basePath + QStringLiteral("/mod-tools/official_output"),
-                              backupRoot + QStringLiteral("/cpk_baseline")};
+    // 两个固定 CPK 与模组无关、本来就在游戏根 moddingapi/mods/base_game，
+    // 直接就地复用（size 相同则跳过），不需要任何额外模板目录。
+    const QStringList tpls = {
+        gameRoot + QStringLiteral("/moddingapi/mods/base_game"),
+        backupRoot + QStringLiteral("/cpk_baseline")};
     const struct { const char* name; int prio; } fixed[] = {
         {"resources_modmanager.cpk", 31},
         {"cpk_assets.cpk", 32},
