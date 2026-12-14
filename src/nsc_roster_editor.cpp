@@ -4,9 +4,11 @@
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
+#include <QColor>
 #include <QFont>
 #include <QFontDatabase>
 #include <QHBoxLayout>
+#include <QPoint>
 #include <QLabel>
 #include <QListWidget>
 #include <QListWidgetItem>
