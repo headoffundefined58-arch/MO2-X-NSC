@@ -1,29 +1,24 @@
 #include "nsc_roster_editor.h"
 
-#include <QApplication>
-#include <QDir>
+#include <QColor>
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
-#include <QColor>
 #include <QFont>
 #include <QFontDatabase>
 #include <QHBoxLayout>
-#include <QPoint>
+#include <QIcon>
 #include <QLabel>
-#include <QListWidget>
 #include <QListWidgetItem>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPalette>
-#include <QPixmap>
-#include <QIcon>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QVBoxLayout>
 #include <QMessageBox>
-#include <QFile>
 #include <QSet>
 
 #include <algorithm>
@@ -45,7 +40,6 @@ QFont cjkFontRoster(const QFont& base)
   return f;
 }
 
-// 按 CSP_code 找内嵌头像（qrc: /nsc/icons/<code>.png），找不到返回空。
 QPixmap RosterChar::icon() const
 {
   if (codes.isEmpty()) return QPixmap();
@@ -53,7 +47,6 @@ QPixmap RosterChar::icon() const
   if (code.isEmpty()) return QPixmap();
   QPixmap pm(QStringLiteral(":/nsc/icons/") + code + QStringLiteral(".png"));
   if (!pm.isNull()) return pm;
-  // 服装码可能是 kush00 -> 试去掉末尾两位找 base 头像
   if (code.size() > 2) {
     const QString base = code.left(code.size() - 2);
     QPixmap pm2(QStringLiteral(":/nsc/icons/") + base + QStringLiteral("00.png"));
@@ -63,155 +56,149 @@ QPixmap RosterChar::icon() const
 }
 
 // ---------------------------------------------------------------------------
-// RosterPool
+// PlaceholderList
 // ---------------------------------------------------------------------------
-RosterPool::RosterPool(QWidget* parent) : QListWidget(parent)
+PlaceholderList::PlaceholderList(QWidget* parent) : QListWidget(parent)
 {
   setDragEnabled(true);
   setDragDropMode(QAbstractItemView::DragOnly);
   setSelectionMode(QAbstractItemView::SingleSelection);
   setFont(cjkFontRoster(font()));
-  setToolTip(QStringLiteral("拖动角色到右侧格子；拖出格子放回此处即取消分配"));
+  setToolTip(QStringLiteral("拖动忍者到左侧游戏槽位即可分配"));
 }
 
 // ---------------------------------------------------------------------------
-// RosterGrid
+// GameSlots
 // ---------------------------------------------------------------------------
-RosterGrid::RosterGrid(QWidget* parent) : QWidget(parent)
+GameSlots::GameSlots(QWidget* parent) : QWidget(parent)
 {
   setAcceptDrops(true);
   setMouseTracking(true);
-  setMinimumSize(760, 480);
+  setMinimumSize(250, 560);
   setFont(cjkFontRoster(font()));
 }
 
-void RosterGrid::setData(int pages, const QVector<int>& occupant, const QVector<QPixmap>& icons)
+void GameSlots::setCells(const QVector<Cell>& cells, int page)
 {
-  m_pages = qMax(2, pages);
-  m_occupant = occupant;
-  m_icons = icons;
+  m_cells = cells;
+  m_page = page;
   updateGeometry();
   update();
 }
 
-QSize RosterGrid::sizeHint() const
+QSize GameSlots::sizeHint() const
 {
-  return QSize(760, 120 + m_pages * 120);
+  int last = qMin(m_cells.size() - 1, 24);
+  while (last > 0 && (last >= m_cells.size() || m_cells.at(last).codes.isEmpty())) --last;
+  return QSize(250, 12 + ((last + 2) / 3) * 90);
 }
 
-bool RosterGrid::cellAt(const QPoint& pos, int& page, int& slot) const
+bool GameSlots::cellAt(const QPoint& pos, int& slot) const
 {
-  constexpr int x0 = 56, y0 = 26, cw = 108, ch = 64, gapX = 6, gapY = 28, pageH = 300;
-  const int py = pos.y() - y0;
-  if (py < 0) return false;
-  page = py / pageH;
-  if (page < 0 || page >= m_pages) return false;
-  const int inPageY = py % pageH - 20;  // 跳过页标签行
-  if (inPageY < 0) return false;
-  const int row = inPageY / (ch + 4);
-  const int px = pos.x() - x0;
-  if (px < 0) return false;
-  const int col = px / (cw + gapX);
-  if (col < 0 || col > 5 || row < 0 || row > 3) return false;
-  slot = row * 6 + col + 1;  // slot 1..24
-  return true;
+  constexpr int x0 = 6, y0 = 6, cw = 76, ch = 86, gapX = 4, gapY = 4;
+  const int col = (pos.x() - x0) / (cw + gapX);
+  const int row = (pos.y() - y0) / (ch + gapY);
+  if (col < 0 || col > 2 || row < 0) return false;
+  const int x = pos.x() - x0 - col * (cw + gapX);
+  const int y = pos.y() - y0 - row * (ch + gapY);
+  if (x < 0 || x > cw || y < 0 || y > ch) return false;
+  slot = row * 3 + col + 1;
+  int last = qMin(m_cells.size() - 1, 24);
+  while (last > 0 && (last >= m_cells.size() || m_cells.at(last).codes.isEmpty())) --last;
+  return slot >= 1 && slot <= last;
 }
 
-void RosterGrid::dragEnterEvent(QDragEnterEvent* e)
+void GameSlots::mousePressEvent(QMouseEvent* e)
+{
+  int slot = -1;
+  if (cellAt(e->position().toPoint(), slot)) emit slotClicked(slot);
+}
+
+void GameSlots::mouseDoubleClickEvent(QMouseEvent* e)
+{
+  int slot = -1;
+  if (cellAt(e->position().toPoint(), slot)) emit slotCleared(slot);
+}
+
+void GameSlots::dragEnterEvent(QDragEnterEvent* e)
 {
   if (e->mimeData()->hasFormat(QString::fromUtf8(kMime))) e->acceptProposedAction();
 }
 
-void RosterGrid::dragMoveEvent(QDragMoveEvent* e)
+void GameSlots::dragMoveEvent(QDragMoveEvent* e)
 {
-  int page = -1, slot = -1;
-  if (cellAt(e->position().toPoint(), page, slot)) e->acceptProposedAction();
+  int slot = -1;
+  if (cellAt(e->position().toPoint(), slot)) e->acceptProposedAction();
   else e->ignore();
 }
 
-void RosterGrid::dropEvent(QDropEvent* e)
+void GameSlots::dropEvent(QDropEvent* e)
 {
-  int page = -1, slot = -1;
-  if (!cellAt(e->position().toPoint(), page, slot)) return;
-  const QByteArray raw = e->mimeData()->data(QString::fromUtf8(kMime));
+  int slot = -1;
+  if (!cellAt(e->position().toPoint(), slot)) return;
   bool ok = false;
-  const int idx = raw.toInt(&ok);
+  const int idx = e->mimeData()->data(QString::fromUtf8(kMime)).toInt(&ok);
   if (ok) {
-    emit charDropped(idx, page, slot);
+    emit charDropped(idx, slot);
     e->acceptProposedAction();
   }
 }
 
-void RosterGrid::mouseDoubleClickEvent(QMouseEvent* e)
-{
-  int page = -1, slot = -1;
-  if (!cellAt(e->position().toPoint(), page, slot)) return;
-  const int idx = (page >= 0 && page < m_pages && slot >= 0 && slot <= 24)
-                      ? m_occupant.value(page * 25 + slot, -1)
-                      : -1;
-  if (idx >= 0) emit charReturned(idx);
-}
-
-void RosterGrid::paintEvent(QPaintEvent*)
+void GameSlots::paintEvent(QPaintEvent*)
 {
   QPainter p(this);
-  p.setRenderHint(QPainter::Antialiasing, false);
-  constexpr int x0 = 56, y0 = 26, cw = 108, ch = 64, gapX = 6, pageH = 300;
-  const int w = width();
+  p.setRenderHint(QPainter::SmoothPixmapTransform, true);
   p.fillRect(rect(), palette().color(QPalette::Window));
 
-  // 列号
-  p.setPen(palette().color(QPalette::Mid));
-  for (int col = 0; col < 6; ++col) {
-    const int x = x0 + col * (cw + gapX);
-    p.drawText(QRect(x, 4, cw, 18), Qt::AlignCenter, QString::number(col + 1));
-  }
+  constexpr int x0 = 6, y0 = 6, cw = 76, ch = 86, gapX = 4, gapY = 4;
+  int last = qMin(m_cells.size() - 1, 24);
+  while (last > 0 && (last >= m_cells.size() || m_cells.at(last).codes.isEmpty())) --last;
 
-  for (int pg = 0; pg < m_pages; ++pg) {
-    const int py = y0 + pg * pageH;
-    QFont pf = font();
-    pf.setBold(true);
-    p.setFont(pf);
-    p.setPen(palette().color(QPalette::WindowText));
-    p.drawText(QRect(4, py, 44, 20), Qt::AlignLeft | Qt::AlignVCenter,
-               QStringLiteral("P%1").arg(pg));
-    p.setFont(font());
+  for (int slot = 1; slot <= last; ++slot) {
+    const int col = (slot - 1) % 3;
+    const int row = (slot - 1) / 3;
+    const QRect cell(x0 + col * (cw + gapX), y0 + row * (ch + gapY), cw, ch);
+    const Cell& c = m_cells.at(slot);
+    p.fillRect(cell, c.isAdd ? QColor(0x1B, 0x35, 0x5E) : QColor(0x18, 0x1C, 0x2B));
+    p.setPen(c.isAdd ? QColor(0x5C, 0xC8, 0xFF) : palette().color(QPalette::Mid));
+    p.drawRect(cell);
 
-    for (int row = 0; row < 4; ++row) {
-      for (int col = 0; col < 6; ++col) {
-        const int slot = row * 6 + col + 1;
-        const int x = x0 + col * (cw + gapX);
-        const int y = py + 20 + row * (ch + 4);
-        const QRect cell(x, y, cw, ch);
-        const int idx = m_occupant.value(pg * 25 + slot, -1);
-        p.fillRect(cell, idx >= 0 ? QColor(0xE8, 0xF3, 0xE6)
-                                  : palette().color(QPalette::Base));
-        p.setPen(palette().color(QPalette::Mid));
-        p.drawRect(cell);
-        if (idx >= 0) {
-          // 头像铺满格子左侧，角色码/编号叠在右侧文字。
-          if (idx < m_icons.size() && !m_icons.at(idx).isNull()) {
-            const QPixmap& pm = m_icons.at(idx);
-            QRect ir = cell.adjusted(2, 2, -2, -2);
-            ir.setWidth(qMin(ir.height(), ir.width() / 2));
-            p.drawPixmap(ir, pm.scaled(ir.size(), Qt::KeepAspectRatio,
-                                       Qt::SmoothTransformation));
-          }
-          p.setPen(palette().color(QPalette::WindowText));
-          QFont f = font();
-          f.setPointSize(qMax(7, f.pointSize() - 2));
-          p.setFont(f);
-          const int tx = cell.left() + (m_icons.value(idx).isNull() ? 2 : cell.width() / 2);
-          p.drawText(QRect(tx, cell.top() + 2, cell.width() - tx + cell.left() - 2,
-                           cell.height() - 4),
-                     Qt::AlignCenter | Qt::TextWordWrap,
-                     QStringLiteral("#%1").arg(idx));
-          p.setFont(font());
-        }
-      }
+    if (!c.codes.isEmpty()) {
+      if (!c.icons.isEmpty() && !c.icons.first().isNull())
+        p.drawPixmap(cell.adjusted(1, 1, 1, -25),
+                     c.icons.first().scaled(QSize(cw - 2, 60), Qt::KeepAspectRatio,
+                                            Qt::SmoothTransformation));
+      const QRect strip(cell.left() + 1, cell.bottom() - 25, cw - 2, 24);
+      p.fillRect(strip, QColor(0x0A, 0x0E, 0x1A, 210));
+      p.setPen(Qt::white);
+      QFont f = font();
+      f.setPointSize(8);
+      f.setBold(true);
+      p.setFont(f);
+      QString code = QString::fromUtf8(c.codes.first());
+      if (code.size() > 10) code = code.left(9) + QStringLiteral("…");
+      p.drawText(QRect(strip.left(), strip.top(), strip.width(), 12),
+                 Qt::AlignCenter, code);
+      f.setPointSize(7);
+      f.setBold(false);
+      p.setFont(f);
+      p.setPen(QColor(0xC8, 0xD6, 0xEC));
+      p.drawText(QRect(strip.left(), strip.top() + 12, strip.width(), 11),
+                 Qt::AlignCenter,
+                 QStringLiteral("页%1/格%2").arg(m_page).arg(slot));
     }
+
+    QFont nf = font();
+    nf.setPointSize(10);
+    nf.setBold(true);
+    p.setFont(nf);
+    p.setPen(Qt::black);
+    p.drawText(cell.adjusted(2, 0, 0, -60), Qt::AlignLeft | Qt::AlignTop,
+               QString::number(slot));
+    p.setPen(Qt::white);
+    p.drawText(cell.adjusted(1, -1, 1, -61), Qt::AlignLeft | Qt::AlignTop,
+               QString::number(slot));
   }
-  Q_UNUSED(w);
 }
 
 // ---------------------------------------------------------------------------
@@ -223,54 +210,94 @@ NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& profile
 {
   setWindowTitle(QStringLiteral("NSC/NS4 角色名单编辑器  [%1]").arg(game));
   setModal(false);
-  resize(1120, 760);
+  resize(1010, 760);
   setFont(cjkFontRoster(font()));
 
   auto* root = new QVBoxLayout(this);
-  auto* head = new QHBoxLayout();
-  auto* title = new QLabel(QStringLiteral("拖拽左侧角色到右侧格子；双击格子放回角色池。"));
-  title->setFont(cjkFontRoster(font()));
-  head->addWidget(title, 1);
 
-  auto* refreshBtn = new QPushButton(QStringLiteral("刷新"));
+  auto* columns = new QHBoxLayout();
+  m_slots = new GameSlots();
+  m_slotCostumes = new QListWidget();
+  m_placeholders = new PlaceholderList();
+  m_placeholderCostumes = new QListWidget();
+  m_slotCostumes->setFont(cjkFontRoster(font()));
+  m_placeholderCostumes->setFont(cjkFontRoster(font()));
+  m_slotCostumes->setMinimumWidth(170);
+  m_placeholderCostumes->setMinimumWidth(170);
+  m_placeholders->setMinimumWidth(235);
+
+  auto addColumn = [&](QWidget* w, const QString& title) {
+    auto* box = new QVBoxLayout();
+    auto* label = new QLabel(title);
+    label->setFont(cjkFontRoster(font()));
+    box->addWidget(label);
+    box->addWidget(w, 1);
+    columns->addLayout(box, 1);
+  };
+  addColumn(m_slots, QStringLiteral("游戏槽位"));
+  addColumn(m_slotCostumes, QStringLiteral("时装列表"));
+  addColumn(m_placeholders, QStringLiteral("占位忍者"));
+  addColumn(m_placeholderCostumes, QStringLiteral("占位时装"));
+  root->addLayout(columns, 1);
+
+  auto* pageRow = new QHBoxLayout();
+  pageRow->addStretch(1);
+  auto* pageLabel = new QLabel(QStringLiteral("页码"));
+  pageLabel->setFont(cjkFontRoster(font()));
+  pageRow->addWidget(pageLabel);
+  m_pageSpin = new QSpinBox();
+  m_pageSpin->setFont(cjkFontRoster(font()));
+  m_pageSpin->setFixedWidth(90);
+  pageRow->addWidget(m_pageSpin);
+  pageRow->addStretch(1);
+  root->addLayout(pageRow);
+
+  auto* buttons = new QHBoxLayout();
   auto* restoreBtn = new QPushButton(QStringLiteral("还原点"));
-  auto* clearBtn = new QPushButton(QStringLiteral("清除全部分配"));
   auto* saveBtn = new QPushButton(QStringLiteral("保存分配"));
-  connect(refreshBtn, &QPushButton::clicked, this, &NscRosterEditor::refresh);
+  restoreBtn->setFont(cjkFontRoster(font()));
+  saveBtn->setFont(cjkFontRoster(font()));
+  buttons->addWidget(restoreBtn, 1);
+  buttons->addWidget(saveBtn, 1);
+  root->addLayout(buttons);
+
+  connect(m_pageSpin, QOverload<int>::of(&QSpinBox::valueChanged),
+          this, &NscRosterEditor::onPageChanged);
+  connect(m_slots, &GameSlots::slotClicked, this, &NscRosterEditor::onSlotClicked);
+  connect(m_slots, &GameSlots::slotCleared, this, &NscRosterEditor::onSlotCleared);
+  connect(m_slots, &GameSlots::charDropped, this, &NscRosterEditor::onCharDropped);
+  connect(m_placeholders, &QListWidget::itemClicked,
+          this, &NscRosterEditor::onPlaceholderClicked);
   connect(restoreBtn, &QPushButton::clicked, this, &NscRosterEditor::restoreRoster);
-  connect(clearBtn, &QPushButton::clicked, this, &NscRosterEditor::clearAll);
   connect(saveBtn, &QPushButton::clicked, this, &NscRosterEditor::save);
-  head->addWidget(refreshBtn);
-  head->addWidget(restoreBtn);
-  head->addWidget(clearBtn);
-  head->addWidget(saveBtn);
-  root->addLayout(head);
 
-  auto* body = new QHBoxLayout();
-  m_pool = new RosterPool();
-  m_pool->setMinimumWidth(240);
-  m_pool->setMaximumWidth(300);
-  body->addWidget(m_pool);
-
-  m_grid = new RosterGrid();
-  body->addWidget(m_grid, 1);
-  root->addLayout(body, 1);
-
-  m_status = new QLabel();
-  m_status->setFont(cjkFontRoster(font()));
-  root->addWidget(m_status);
-
-  connect(m_grid, &RosterGrid::charDropped, this, &NscRosterEditor::onCharDropped);
-  connect(m_grid, &RosterGrid::charReturned, this, &NscRosterEditor::onCharReturned);
-
-  refresh();
+  m_vanillaRows = Roster::vanillaRows(m_game);
+  m_vanilla = Roster::vanillaOccupiedSlots(m_basePath, m_game);
+  loadChars();
+  m_pageSpin->setRange(0, maxPage());
+  m_currentPage = m_pageSpin->value();
+  rebuild();
 }
 
 int NscRosterEditor::maxPage() const
 {
-  int mx = 7;  // 至少 8 页（0..7）
-  for (const auto& c : m_chars) if (c.page > mx) mx = c.page;
-  return qMin(mx + 1, 16);
+  int mx = m_game.compare(QStringLiteral("NS4"), Qt::CaseInsensitive) == 0 ? 5 : 7;
+  for (const auto& r : m_vanillaRows) mx = qMax(mx, r.page);
+  for (const auto& c : m_chars) mx = qMax(mx, c.page);
+  return qMax(1, mx);
+}
+
+QPixmap NscRosterEditor::iconFor(const QByteArray& code) const
+{
+  const QString c = QString::fromUtf8(code).trimmed();
+  QPixmap pm(QStringLiteral(":/nsc/icons/") + c + QStringLiteral(".png"));
+  if (!pm.isNull()) return pm;
+  if (c.size() > 2) {
+    const QString base = c.left(c.size() - 2);
+    QPixmap pm2(QStringLiteral(":/nsc/icons/") + base + QStringLiteral("00.png"));
+    if (!pm2.isNull()) return pm2;
+  }
+  return QPixmap();
 }
 
 void NscRosterEditor::loadChars()
@@ -279,14 +306,8 @@ void NscRosterEditor::loadChars()
   const QList<Roster::Entry> entries =
       Roster::listAddEntries(m_basePath, m_profile, m_game);
 
-  // 【关键】ADD 碎片里的 Page/Slot 是作者打包时写死的，常与用户当前游戏的
-  // 原版选人表冲突（如舍人 P7/S11 压住大筒木一式 9ish00、玖辛奈 P1/S23
-  // 占最后一格）。官方 NSC 管理器加载时把这些值作废、按原版表重新找空槽。
-  // 这里同样处理：只有 ini 里由用户显式写过的 Page/Slot 才尊重，
-  // 否则一律按空槽重新分配，绝不沿用碎片写死值。
-  const QSet<QPair<int, int>> occupied = Roster::vanillaOccupiedSlots(m_basePath);
-
-  // 按 iniPath 分组（一个 ini = 一个角色，多套服装共享 page/slot）
+  // ADD 碎片写死的 Page/Slot 不能当默认安排：只有 ini 显式保存过且不冲突
+  // 才尊重，否则按完整原版表找空槽。
   QMap<QString, RosterChar> byIni;
   for (const auto& e : entries) {
     if (e.iniPath.isEmpty()) continue;
@@ -300,16 +321,11 @@ void NscRosterEditor::loadChars()
     if (!c.codes.contains(e.code)) c.codes.append(e.code);
   }
 
-  // 按模组名排序，保证每次打开分配结果稳定（不因 ini 遍历顺序漂移）。
   QStringList keys = byIni.keys();
   keys.sort();
-
-  QSet<QPair<int, int>> used;  // 本次分配给 ADD 的格，避免 ADD 之间再冲突
+  QSet<QPair<int, int>> used;
   for (const QString& key : keys) {
     RosterChar& c = byIni[key];
-
-    // 判断该角色是否有「用户显式保存过」的分配：
-    // 读它 ini 的显式表，只要任一 code 有 Page>=0 && Slot>0 就视为用户安排。
     bool hasExplicit = false;
     const QMap<QByteArray, Roster::Assign> assigns =
         Roster::readAssignments(c.modDir, m_game);
@@ -320,131 +336,179 @@ void NscRosterEditor::loadChars()
         break;
       }
     }
-
-    // 显式位置若压在原版已占用格上，同样是坏的（碎片写死值就是这样混进
-    // ini 的），必须作废重分配。只有「显式存在 AND 不与原版冲突 AND 未被
-    // 其它 ADD 占用」才尊重——这才是用户真正拖出来的有效安排。
     const QPair<int, int> cur(c.page, c.slot);
-    // slot 23/24 是每页最后一、二格——用户已确认该区放 ADD 会冲突，
-    // 即便 ini 里有值也一律作废重分配。
-    const bool lastTwo = c.slot >= 23;
-    const bool conflicts = occupied.contains(cur) || used.contains(cur) || lastTwo;
+    const bool conflicts = m_vanilla.contains(cur) || used.contains(cur) || c.slot >= 23;
     if (hasExplicit && c.page >= 0 && c.slot > 0 && !conflicts) {
       used.insert(cur);
       continue;
     }
-
-    // 无显式分配（或只有碎片写死值）：作废，按原版表找真正空槽。
     int p = -1, s = -1;
-    // lastSlot=22：避开每页最后一、二格（23/24）——用户已知该区会冲突。
-    if (Roster::findFreeSlot(occupied, used, 8, 22, p, s)) {
+    if (Roster::findFreeSlot(m_vanilla, used, 8, 22, p, s) ||
+        Roster::findFreeSlot(m_vanilla, used, 8, 24, p, s)) {
       c.page = p;
       c.slot = s;
       used.insert(qMakePair(p, s));
     } else {
-      // 22 格内无空位，退而求其次允许到 24（仍避开原版占用）。
-      if (Roster::findFreeSlot(occupied, used, 8, 24, p, s)) {
-        c.page = p;
-        c.slot = s;
-        used.insert(qMakePair(p, s));
-      } else {
-        c.page = -1;
-        c.slot = -1;  // 实在没空位，留未分配，让用户手动放
-      }
+      c.page = -1;
+      c.slot = -1;
     }
   }
-
   for (auto it = byIni.constBegin(); it != byIni.constEnd(); ++it)
     m_chars.append(it.value());
 }
 
 void NscRosterEditor::rebuild()
 {
-  // occupant[page*25+slot] = charIndex
-  QVector<int> occ(maxPage() * 25, -1);
-  for (int i = 0; i < m_chars.size(); ++i) {
-    const RosterChar& c = m_chars.at(i);
-    if (c.page < 0 || c.slot < 0 || c.slot > 24 || c.page >= maxPage()) continue;
-    occ[c.page * 25 + c.slot] = i;
-  }
-  QVector<QPixmap> icons(m_chars.size());
-  for (int i = 0; i < m_chars.size(); ++i) icons[i] = m_chars.at(i).icon();
-  m_grid->setData(maxPage(), occ, icons);
-  rebuildPool();
-  if (m_status) {
-    int assigned = 0;
-    for (const auto& c : m_chars) if (c.page >= 0 && c.slot > 0) ++assigned;
-    m_status->setText(QStringLiteral("共 %1 个角色，已分配 %2 个 · 当前游戏 %3")
-                          .arg(m_chars.size()).arg(assigned).arg(m_game));
-  }
+  rebuildSlots();
+  rebuildPlaceholders();
+  showSlotCostumes(m_selectedSlot);
+  showPlaceholderCostumes(m_selectedPlaceholder);
 }
 
-void NscRosterEditor::rebuildPool()
+void NscRosterEditor::rebuildSlots()
 {
-  m_pool->clear();
+  QVector<GameSlots::Cell> cells(25);
+  for (const auto& row : m_vanillaRows) {
+    if (row.page != m_currentPage || row.slot < 1 || row.slot > 24) continue;
+    cells[row.slot].codes.append(row.code);
+    cells[row.slot].icons.append(iconFor(row.code));
+  }
+  m_slotOwner.clear();
   for (int i = 0; i < m_chars.size(); ++i) {
     const RosterChar& c = m_chars.at(i);
-    QString label = c.name();
+    if (c.page != m_currentPage || c.slot < 1 || c.slot > 24) continue;
+    GameSlots::Cell cell;
+    for (const auto& code : c.codes) {
+      cell.codes.append(code);
+      cell.icons.append(iconFor(code));
+    }
+    cell.isAdd = true;
+    cells[c.slot] = cell;
+    m_slotOwner.insert(m_currentPage * 25 + c.slot, i);
+  }
+  m_currentCells = cells;
+  m_slots->setCells(cells, m_currentPage);
+}
+
+void NscRosterEditor::rebuildPlaceholders()
+{
+  m_placeholders->clear();
+  for (int i = 0; i < m_chars.size(); ++i) {
+    const RosterChar& c = m_chars.at(i);
+    QString label = QString::fromUtf8(c.codes.first());
     if (c.codes.size() > 1) label += QStringLiteral(" ×%1").arg(c.codes.size());
     if (c.page >= 0 && c.slot > 0)
-      label += QStringLiteral("  [P%1/S%2]").arg(c.page).arg(c.slot);
-    else
-      label += QStringLiteral("  [未分配]");
+      label += QStringLiteral("  [页%1/格%2]").arg(c.page).arg(c.slot);
     auto* item = new QListWidgetItem(label);
     item->setData(Qt::UserRole, i);
-    QPixmap pm = c.icon();
+    const QPixmap pm = c.icon();
     if (!pm.isNull()) {
       item->setIcon(QIcon(pm.scaled(QSize(40, 40), Qt::KeepAspectRatio,
                                     Qt::SmoothTransformation)));
       item->setSizeHint(QSize(item->sizeHint().width(), 44));
     }
-    if (c.page >= 0 && c.slot > 0) item->setBackground(QColor(0xE8, 0xF3, 0xE6));
-    m_pool->addItem(item);
+    m_placeholders->addItem(item);
   }
 }
 
-void NscRosterEditor::refresh()
+void NscRosterEditor::showSlotCostumes(int slot)
 {
-  loadChars();
-  rebuild();
-}
-
-void NscRosterEditor::onCharDropped(int charIndex, int page, int slot)
-{
-  if (charIndex < 0 || charIndex >= m_chars.size()) return;
-  // 若目标格已有别的角色，把原角色退回未分配。
-  for (int i = 0; i < m_chars.size(); ++i) {
-    if (i != charIndex && m_chars[i].page == page && m_chars[i].slot == slot) {
-      m_chars[i].page = -1;
-      m_chars[i].slot = -1;
+  m_slotCostumes->clear();
+  if (slot < 1 || slot >= m_currentCells.size()) return;
+  const GameSlots::Cell& cell = m_currentCells.at(slot);
+  for (int i = 0; i < cell.codes.size(); ++i) {
+    QString label = QString::fromUtf8(cell.codes.at(i));
+    if (i > 0) label += QStringLiteral("  [%1]").arg(i);
+    auto* item = new QListWidgetItem(label);
+    if (i < cell.icons.size() && !cell.icons.at(i).isNull()) {
+      item->setIcon(QIcon(cell.icons.at(i).scaled(QSize(36, 36),
+                                                 Qt::KeepAspectRatio,
+                                                 Qt::SmoothTransformation)));
+      item->setSizeHint(QSize(item->sizeHint().width(), 40));
     }
+    m_slotCostumes->addItem(item);
   }
-  m_chars[charIndex].page = page;
-  m_chars[charIndex].slot = slot;
-  rebuild();
 }
 
-void NscRosterEditor::onCharReturned(int charIndex)
+void NscRosterEditor::showPlaceholderCostumes(int charIndex)
 {
+  m_placeholderCostumes->clear();
   if (charIndex < 0 || charIndex >= m_chars.size()) return;
-  m_chars[charIndex].page = -1;
-  m_chars[charIndex].slot = -1;
+  const RosterChar& c = m_chars.at(charIndex);
+  for (int i = 0; i < c.codes.size(); ++i) {
+    auto* item = new QListWidgetItem(QString::fromUtf8(c.codes.at(i)));
+    const QPixmap pm = iconFor(c.codes.at(i));
+    if (!pm.isNull()) {
+      item->setIcon(QIcon(pm.scaled(QSize(36, 36), Qt::KeepAspectRatio,
+                                    Qt::SmoothTransformation)));
+      item->setSizeHint(QSize(item->sizeHint().width(), 40));
+    }
+    m_placeholderCostumes->addItem(item);
+  }
+}
+
+void NscRosterEditor::onPageChanged(int page)
+{
+  m_currentPage = page;
+  m_selectedSlot = 1;
+  rebuildSlots();
+  showSlotCostumes(1);
+}
+
+void NscRosterEditor::onSlotClicked(int slot)
+{
+  m_selectedSlot = slot;
+  showSlotCostumes(slot);
+}
+
+void NscRosterEditor::onSlotCleared(int slot)
+{
+  const auto it = m_slotOwner.constFind(m_currentPage * 25 + slot);
+  if (it == m_slotOwner.constEnd()) return;
+  RosterChar& c = m_chars[*it];
+  c.page = -1;
+  c.slot = -1;
   rebuild();
 }
 
-void NscRosterEditor::clearAll()
+void NscRosterEditor::onPlaceholderClicked(QListWidgetItem* item)
 {
-  for (auto& c : m_chars) { c.page = -1; c.slot = -1; }
+  if (!item) return;
+  bool ok = false;
+  const int idx = item->data(Qt::UserRole).toInt(&ok);
+  if (ok) {
+    m_selectedPlaceholder = idx;
+    showPlaceholderCostumes(idx);
+  }
+}
+
+void NscRosterEditor::onCharDropped(int charIndex, int slot)
+{
+  if (charIndex < 0 || charIndex >= m_chars.size() || slot < 1) return;
+  const auto it = m_slotOwner.constFind(m_currentPage * 25 + slot);
+  if (it != m_slotOwner.constEnd() && *it != charIndex) {
+    RosterChar& old = m_chars[*it];
+    old.page = -1;
+    old.slot = -1;
+  }
+  RosterChar& c = m_chars[charIndex];
+  c.page = m_currentPage;
+  c.slot = slot;
+  m_selectedPlaceholder = charIndex;
   rebuild();
 }
 
 void NscRosterEditor::save()
 {
   QStringList errs;
-  int written = 0;
-  // 按 ini 分组写回（一个 ini 一次写入，含其所有 code）
   QMap<QString, QList<QPair<QByteArray, Roster::Assign>>> byIni;
+  QSet<QString> clearInis;
   for (const auto& c : m_chars) {
+    if (c.iniPath.isEmpty()) continue;
+    if (c.page < 0 || c.slot <= 0) {
+      clearInis.insert(c.iniPath);
+      continue;
+    }
     QList<QPair<QByteArray, Roster::Assign>> items;
     for (int i = 0; i < c.codes.size(); ++i) {
       Roster::Assign a;
@@ -455,44 +519,43 @@ void NscRosterEditor::save()
     }
     byIni[c.iniPath].append(items);
   }
+  for (const QString& ini : clearInis) {
+    if (byIni.contains(ini)) continue;
+    QString err;
+    if (!Roster::clearAssignments(ini, &err)) errs.append(err);
+  }
   for (auto it = byIni.constBegin(); it != byIni.constEnd(); ++it) {
     QString err;
-    if (Roster::writeAssignments(it.key(), it.value(), m_game, &err)) ++written;
-    else errs.append(err);
+    if (!Roster::writeAssignments(it.key(), it.value(), m_game, &err)) errs.append(err);
   }
   if (!errs.isEmpty()) {
     QMessageBox::warning(this, QStringLiteral("保存失败"), errs.join(QLatin1Char('\n')));
     return;
   }
-  QMessageBox::information(this, QStringLiteral("已保存"),
-      QStringLiteral("已保存 %1 个角色的分配。").arg(written));
+  QMessageBox::information(this, QStringLiteral("已保存"), QStringLiteral("分配已保存。"));
 }
 
 void NscRosterEditor::restoreRoster()
 {
   const auto ans = QMessageBox::question(
-      this, QStringLiteral("还原点"),
-      QStringLiteral("确定还原名单？"),
+      this, QStringLiteral("还原点"), QStringLiteral("确定还原名单？"),
       QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
   if (ans != QMessageBox::Yes) return;
 
-  // 收集所有启用 ADD 的 ini（去重），逐个走官方"禁用 roster change"语义。
-  QSet<QString>inis;
+  QSet<QString> inis;
   for (const auto& c : m_chars) if (!c.iniPath.isEmpty()) inis.insert(c.iniPath);
-
   QStringList errs;
-  int done = 0;
   for (const QString& ini : inis) {
     QString err;
-    if (Roster::clearAssignments(ini, &err)) ++done;
-    else errs.append(err);
+    if (!Roster::clearAssignments(ini, &err)) errs.append(err);
   }
   if (!errs.isEmpty())
     QMessageBox::warning(this, QStringLiteral("还原失败"), errs.join(QLatin1Char('\n')));
   else
-    QMessageBox::information(this, QStringLiteral("已还原"),
-        QStringLiteral("已还原 %1 个角色。").arg(done));
-  refresh();
+    QMessageBox::information(this, QStringLiteral("已还原"), QStringLiteral("名单已还原。"));
+  loadChars();
+  m_pageSpin->setRange(0, maxPage());
+  rebuild();
 }
 
 }  // namespace nsc
