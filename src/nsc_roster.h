@@ -1,0 +1,66 @@
+#pragma once
+
+#include <QByteArray>
+#include <QList>
+#include <QMap>
+#include <QPair>
+#include <QString>
+
+namespace nsc {
+namespace Roster {
+
+/// 一条选人名单记录（编辑器展示用）。
+/// 原版记录的 modDir/iniPath 为空、只读；ADD 记录带归属，可拖拽并写回 ini。
+struct Entry {
+  QByteArray code;      ///< CSP_code，如 kush00
+  int page = -1;
+  int slot = -1;
+  int costume = 0;
+  QString modDir;       ///< ADD 记录所属模组根目录；原版为空
+  QString iniPath;      ///< 显式分配写回的 ini；原版为空
+  bool isAdd() const { return !modDir.isEmpty(); }
+};
+
+/// 一个 CSP_code 的显式分配（来自 ini 的 [code] section）。
+/// page/slot/costume = -1 表示该字段未在 ini 中显式给出。
+struct Assign {
+  int page = -1;
+  int slot = -1;
+  int costume = -1;
+};
+
+/// 读一个 mod 根目录内所有 character_config.ini / model_config.ini 的显式分配。
+/// 键 = CSP_code（统一小写）。只有 [ModManager] EnableRosterChange=true 的 ini 才认。
+QMap<QByteArray, Assign> readAssignments(const QString& modDir, const QString& game);
+
+/// 该 ini 是否启用了显式 roster 分配。
+bool rosterChangeEnabled(const QString& iniPath);
+
+/// 把显式分配写回一个 ini：设 [ModManager] EnableRosterChange=true，
+/// 并对每个 code 写 [code] Page/Slot/Costume。
+/// 按 game 选主字段：NSC 写 Page/Slot，NS4 写 Page_NS4/Slot_NS4；
+/// 同时镜像写另一组，保证两套工具链都能读。保留 ini 其它行与段落。
+bool writeAssignments(const QString& iniPath,
+                      const QList<QPair<QByteArray, Assign>>& items,
+                      const QString& game, QString* err);
+
+/// 清除一个 ini 的显式分配（EnableRosterChange=false + 删除 [code] 段）。
+bool clearAssignments(const QString& iniPath, QString* err);
+
+/// 枚举当前启用 ADD 模组的 CSP 记录（编辑器展示用）。
+/// 只列 ADD（不列原版）：每个启用的 kind=add 模组，找其注册 ini 与 CSP 碎片，
+/// 读出所有 CSP_code 及其 page/slot/costume（显式值优先）。
+QList<Entry> listAddEntries(const QString& basePath, const QString& profile,
+                            const QString& game);
+
+/// 找 mod 下的注册 ini（character_config.ini 优先，其次 model_config.ini），
+/// 返回 ini 所在目录（= characode 目录，其 data/ui/max/select 下有 CSP 碎片）。
+QStringList configDirsOf(const QString& modDir);
+
+/// 供编译器调用：frag 是 <cfgDir>/data（或 data.nsc_shadowed），
+/// 反推 cfgDir 的注册 ini，读该角色（costume 0 的第一条 CSP_code）的显式 Page/Slot。
+/// 只有 EnableRosterChange=true 且 Page>=0、Slot>0 才算有效。找到返回 true。
+bool explicitSlotForFrag(const QString& frag, int& page, int& slot);
+
+}  // namespace Roster
+}  // namespace nsc

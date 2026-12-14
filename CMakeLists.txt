@@ -49,6 +49,8 @@ add_library(nsc_plugin MODULE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_meta.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_cpk.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_cpk.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_roster.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_roster.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_resources.qrc")
 target_include_directories(nsc_plugin PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/uibase/src"
@@ -95,13 +97,39 @@ set_target_properties(nsc_gallery PROPERTIES
     AUTOMOC ON)
 
 # ---------------------------------------------------------------------------
+# 第三个插件：nsc_roster.dll —— F3 角色名单编辑器（仅 NSC/NS4）。
+# 与 nsc_plugin 共用 nsc_roster.cpp（数据层），自带拖拽 UI。
+# ---------------------------------------------------------------------------
+add_library(nsc_roster MODULE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_roster_plugin.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_roster_plugin.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_roster_editor.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_roster_editor.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_roster.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_roster.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_icons.qrc")
+target_include_directories(nsc_roster PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/uibase/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/uibase/src/game_features"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(nsc_roster PRIVATE _NODLL)
+target_link_libraries(nsc_roster PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets nsc_versioninfo)
+set_target_properties(nsc_roster PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME "nsc_roster"
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    AUTOMOC ON)
+
+# ---------------------------------------------------------------------------
 # 离线 golden test：headless exe，只链接 nsc_cpk.cpp（生效序列化路径），
 # 不加载 MO2 / 不启动游戏。CI 用它做「序列化修复」的生死闸门。
 # ---------------------------------------------------------------------------
 enable_testing()
 add_executable(nsc_golden_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/golden_test.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_cpk.cpp")
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_cpk.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_roster.cpp")
 target_include_directories(nsc_golden_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(nsc_golden_test PRIVATE Qt6::Core)

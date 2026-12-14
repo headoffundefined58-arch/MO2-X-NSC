@@ -1,0 +1,8 @@
+{
+  "name": "NSC/NS4 Roster Editor",
+  "author": "Icarus",
+  "version": "1.1.0",
+  "description": "MO2 工具菜单角色名单编辑器（仅 NSC/NS4）：从工具栏「工具」下拉打开，拖拽 ADD 角色到 page/slot 网格，写回 character_config.ini，编译器尊重显式分配。",
+  "type": "plugin",
+  "enabled": true
+}
