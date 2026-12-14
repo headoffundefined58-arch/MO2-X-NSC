@@ -1546,28 +1546,31 @@ static QString releasePacker(const QString& work)
 
 QString findToolchain(const QString& basePath)
 {
-  // 编译工具链自包含在 MO2 管理器根目录：<MO2>/nsc-toolchain/ParamFiles/NSC。
-  // 相对路径基准 = MO2 根，绝不依赖外部 E:\NSC（那份是 Dlcwork2 版本，
-  // characode 只有 4 字节码、message 表与游戏 1.71 的 char_hi 版本不匹配，
-  // 会导致角色模型只剩描边）。
+  // 【黑屏根因 2026-12-14】原先判据 `cc.size() <= 2580` 把工具链里
+  // 2560B / 279 条的 vanilla characode 当成"正确"，而游戏 1.71 与
+  // NSC 2.0.1.1 编译产物要求的是 2584B / 280 条（含 9nns）。
+  // golden test 用的是 res/official/characode.bin.xfbin（2584B，正确），
+  // 编译却走了工具链的 2560B（错误）-> 基表与 golden 不一致 -> 黑屏。
+  // 修复：工具链 26 张表已用内嵌正确基表就地替换（备份在 mod-tools/backup/
+  // 2026-12-14_toolchain_tables_old）；判据收紧为"必须恰好 2584B"，
+  // 若将来工具链被还原成旧表则直接拒绝，避免再次用错基表编译。
   // basePath 是 MO2 实例根（<MO2>/NARUTO X BORUTO）；MO2 根 = 它的父目录。
   const QFileInfo bi(basePath);
   const QString mo2Root = bi.absolutePath();
+  const auto rightCharacode = [](const QString& dir) -> bool {
+    const QString cc = dir + QStringLiteral("/characode.bin.xfbin");
+    // 2584 = NSC 2.0.1.1 / 游戏 1.71 的正确 characode（280 条，含 9nns）。
+    // 2560 = 缺 9nns 的 vanilla；<=2580 会把错表放进来。
+    return QFileInfo::exists(cc) && QFileInfo(cc).size() == 2584 &&
+           QFileInfo(dir + QStringLiteral("/characterSelectParam.xfbin")).isFile();
+  };
   const QString selfContained = mo2Root + QStringLiteral("/nsc-toolchain/ParamFiles/NSC");
-  // characode.bin.xfbin 是关键的 char_hi 判据：vanilla 是 2576B、Dlcwork2 是 2584B。
-  const QString cc = selfContained + QStringLiteral("/characode.bin.xfbin");
-  if (QFileInfo::exists(cc) && QFileInfo(cc).size() <= 2580 &&
-      QFileInfo(selfContained + QStringLiteral("/characterSelectParam.xfbin")).isFile()) {
-    return selfContained;
-  }
+  if (rightCharacode(selfContained)) return selfContained;
   // 兼容：basePath 本身直接就是 MO2 根的情况
   const QString selfContained2 = basePath + QStringLiteral("/nsc-toolchain/ParamFiles/NSC");
-  const QString cc2 = selfContained2 + QStringLiteral("/characode.bin.xfbin");
-  if (QFileInfo::exists(cc2) && QFileInfo(cc2).size() <= 2580 &&
-      QFileInfo(selfContained2 + QStringLiteral("/characterSelectParam.xfbin")).isFile()) {
-    return selfContained2;
-  }
-  // 最后回退：内嵌快照（releaseBaseTables 会在调用处处理，这里返回空）
+  if (rightCharacode(selfContained2)) return selfContained2;
+  // 工具链基表版本不对 -> 返回空，让调用方 releaseBaseTables() 用内嵌的
+  // 2584B 正确基表（res/official，与 golden test 同一份）。
   return QString();
 }
 
