@@ -9,16 +9,16 @@
 #include <QString>
 #include <QMap>
 #include <QPixmap>
+#include <QSet>
 
 #include "nsc_roster.h"
 
 class QDragEnterEvent;
 class QDragMoveEvent;
 class QDropEvent;
-class QLabel;
 class QMouseEvent;
 class QPaintEvent;
-class QPushButton;
+class QSpinBox;
 
 namespace nsc {
 
@@ -38,43 +38,49 @@ struct RosterChar {
   QPixmap icon() const;
 };
 
-/// 角色池：拖拽源。item 的 UserRole 存 RosterChar 索引。
-class RosterPool : public QListWidget
+/// 占位忍者列表：拖拽源。item 的 UserRole 存 RosterChar 索引。
+class PlaceholderList : public QListWidget
 {
   Q_OBJECT
 public:
-  explicit RosterPool(QWidget* parent = nullptr);
+  explicit PlaceholderList(QWidget* parent = nullptr);
 };
 
-/// 页 × 槽网格：放置目标。page 0..N-1，每页 slot 1..24（6 列 × 4 行）。
-/// 拖入角色 → charDropped(charIndex, page, slot)；双击已占格 → charReturned(charIndex)。
-class RosterGrid : public QWidget
+/// 左侧「游戏槽位」网格：按原版顺序显示当前页 1..24 格。
+/// 每格显示头像、角色码、页码/格号；点击选中，双击清空该格的 ADD 分配。
+class GameSlots : public QWidget
 {
   Q_OBJECT
 public:
-  explicit RosterGrid(QWidget* parent = nullptr);
-  /// occupant[page*25+slot] = charIndex 或 -1；icons[charIndex] = 头像（可空）
-  void setData(int pages, const QVector<int>& occupant, const QVector<QPixmap>& icons);
+  struct Cell {
+    QVector<QByteArray> codes;
+    QVector<QPixmap> icons;
+    bool isAdd = false;
+  };
+
+  explicit GameSlots(QWidget* parent = nullptr);
+  void setCells(const QVector<Cell>& cells, int page);
   QSize sizeHint() const override;
 signals:
-  void charDropped(int charIndex, int page, int slot);
-  void charReturned(int charIndex);
+  void slotClicked(int slot);
+  void slotCleared(int slot);
+  void charDropped(int charIndex, int slot);
 protected:
+  void mousePressEvent(QMouseEvent* e) override;
+  void mouseDoubleClickEvent(QMouseEvent* e) override;
   void dragEnterEvent(QDragEnterEvent* e) override;
   void dragMoveEvent(QDragMoveEvent* e) override;
   void dropEvent(QDropEvent* e) override;
-  void mouseDoubleClickEvent(QMouseEvent* e) override;
   void paintEvent(QPaintEvent* e) override;
 private:
-  bool cellAt(const QPoint& pos, int& page, int& slot) const;
-  int m_pages = 8;
-  QVector<int> m_occupant;
-  QVector<QPixmap> m_icons;
+  bool cellAt(const QPoint& pos, int& slot) const;
+  int m_page = 0;
+  QVector<Cell> m_cells;  ///< 索引 = slot（0 空置）
 };
 
-/// MO2 内置角色名单编辑器（F3 打开）。
-/// 左：角色池；右：page × slot 网格，拖拽放置。
-/// 保存走 Roster::writeAssignments 写回各 mod 的 character_config.ini。
+/// MO2 工具菜单角色名单编辑器：布局仿 NSC 管理器。
+/// 左侧原版游戏槽位，中部该槽位的时装列表，右侧可拖入的 ADD 占位忍者
+/// 与其时装；底部页码 +「还原点」「保存分配」。
 class NscRosterEditor : public QDialog
 {
   Q_OBJECT
@@ -84,26 +90,41 @@ public:
                            const QString& game, QWidget* parent = nullptr);
 
 private slots:
-  void refresh();
   void save();
-  void clearAll();
-  void restoreRoster();  ///< 还原点：所有启用 ADD 的 ini 写 EnableRosterChange=false
-  void onCharDropped(int charIndex, int page, int slot);
-  void onCharReturned(int charIndex);
+  void restoreRoster();
+  void onPageChanged(int page);
+  void onSlotClicked(int slot);
+  void onSlotCleared(int slot);
+  void onPlaceholderClicked(QListWidgetItem* item);
+  void onCharDropped(int charIndex, int slot);
 
 private:
-  void rebuild();
-  void rebuildPool();
   void loadChars();
+  void rebuild();
+  void rebuildSlots();
+  void rebuildPlaceholders();
+  void showSlotCostumes(int slot);
+  void showPlaceholderCostumes(int charIndex);
   int maxPage() const;
+  QPixmap iconFor(const QByteArray& code) const;
 
   QString m_basePath;
   QString m_profile;
   QString m_game;
-  QList<RosterChar> m_chars;  ///< 索引 = 拖拽 mimeData 携带的 charIndex
-  RosterPool* m_pool = nullptr;
-  RosterGrid* m_grid = nullptr;
-  QLabel* m_status = nullptr;
+  QSet<QPair<int, int>> m_vanilla;
+  QList<Roster::VanillaRow> m_vanillaRows;
+  QList<RosterChar> m_chars;
+  QMap<int, int> m_slotOwner;  ///< page*25+slot -> RosterChar 索引
+
+  GameSlots* m_slots = nullptr;
+  QVector<GameSlots::Cell> m_currentCells;  ///< 当前页 1..24 格的显示数据
+  QListWidget* m_slotCostumes = nullptr;
+  PlaceholderList* m_placeholders = nullptr;
+  QListWidget* m_placeholderCostumes = nullptr;
+  QSpinBox* m_pageSpin = nullptr;
+  int m_currentPage = 0;
+  int m_selectedSlot = 1;
+  int m_selectedPlaceholder = -1;
 };
 
 }  // namespace nsc
