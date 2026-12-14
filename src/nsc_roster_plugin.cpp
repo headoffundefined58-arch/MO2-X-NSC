@@ -97,11 +97,7 @@ QString NscRosterPlugin::author() const
 
 QString NscRosterPlugin::description() const
 {
-  return QStringLiteral(
-      "MO2 tools-menu entry for the built-in character roster editor (NSC / NS4). "
-      "Drag ADD characters onto page/slot cells; assignments are written back to "
-      "each mod's character_config.ini and honored by the C++ compiler. Removes the "
-      "dependency on NSC Manager's external tool.");
+  return QStringLiteral("MO2 工具菜单中的角色名单编辑器，仅用于 NSC / NS4。");
 }
 
 MOBase::VersionInfo NscRosterPlugin::version() const
