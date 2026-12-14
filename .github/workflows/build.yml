@@ -100,8 +100,6 @@ jobs:
           Copy-Item $dll.FullName  deploy/nsc_plugin.dll
           $gallery = Get-ChildItem -Recurse build -Filter nsc_gallery.dll | Select-Object -First 1
           if ($gallery) { Copy-Item $gallery.FullName deploy/nsc_gallery.dll }
-          $roster = Get-ChildItem -Recurse build -Filter nsc_roster.dll | Select-Object -First 1
-          if ($roster) { Copy-Item $roster.FullName deploy/nsc_roster.dll }
           Get-ChildItem deploy
 
       - name: Upload artifact
@@ -111,7 +109,6 @@ jobs:
           path: |
             deploy/nsc_plugin.dll
             deploy/nsc_gallery.dll
-            deploy/nsc_roster.dll
 
       # 公开 release 资产 = 无需 token 的下载通道（本机部署脚本用这个）。
       - name: Publish to ci-latest release
@@ -128,8 +125,5 @@ jobs:
           gh release upload $tag deploy/nsc_plugin.dll --clobber
           if (Test-Path deploy/nsc_gallery.dll) {
             gh release upload $tag deploy/nsc_gallery.dll --clobber
-          }
-          if (Test-Path deploy/nsc_roster.dll) {
-            gh release upload $tag deploy/nsc_roster.dll --clobber
           }
           Write-Host "published to release $tag"

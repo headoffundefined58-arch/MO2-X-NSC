@@ -1,5 +1,4 @@
 #include "nsc_cpk.h"
-#include "nsc_roster.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -995,11 +994,10 @@ QStringList nscEnabledMods(const QString& basePath)
   return out;
 }
 
-/// 【编译判据】与 NscCompiler.exe 完全一致：ADD 类 NSC 模组的身份标记 =
-/// 模组根的 nsc_mod.json 里 "kind":"add" 且 "needsCpk":true；同时必须有
-/// character_config.ini / model_config.ini（新忍者注册数据）。
-/// 旧判据（Resources/Characters 下有 moddingapi 文件夹）已废弃：实测纲手、
-/// 佩恩等 ADD 不带该文件夹但仍参与 NSC 原生编译，用旧判据会漏编。
+/// 【4.6.4 编译判据】ADD 类 NSC 模组的唯一身份标记 = 作者资产/角色文件夹
+/// （Resources/ 或 Characters/）里带一个 moddingapi 文件夹；这个文件夹里
+/// 装的是 ModdingAPI 的 param/*.xfbin 覆盖表，NSC 编译后原样落到游戏根
+/// moddingapi/mods/base_game（源码 TitleViewModel.cs:1757-1772）。
 /// 判据 = MO2 modlist 启用 且 有该标记。非 ADD（散铺替换类、时装模型类）
 /// 一律不进编译，只由 VFS 散铺 layer 处理。
 QStringList addTypeMods(const QString& basePath, const QString& profile)
@@ -1008,40 +1006,14 @@ QStringList addTypeMods(const QString& basePath, const QString& profile)
   for (const QString& name : enabledMods(basePath, profile)) {
     const QString md = basePath + QStringLiteral("/mods/") + name;
     if (!QFileInfo(md).isDir()) continue;
-
-    // 主判据：nsc_mod.json kind=add && needsCpk=true（浅层，模组根）。
     bool isAdd = false;
-    QFile meta(md + QStringLiteral("/nsc_mod.json"));
-    if (meta.open(QIODevice::ReadOnly)) {
-      const QByteArray j = meta.readAll();
-      const bool kindAdd = j.contains("\"kind\"") &&
-          QByteArray(j).replace(' ', "").contains("\"kind\":\"add\"");
-      const bool needsCpk = j.contains("\"needsCpk\"") &&
-          QByteArray(j).replace(' ', "").contains("\"needsCpk\":true");
-      isAdd = kindAdd && needsCpk;
-    }
-    // 必须有新忍者注册数据；纯散铺模组即便误标 add 也不参与编译。
-    // 注意：注册 ini 不在模组根，而在 Characters/<id>/ 或 Models/<id>/ 深层，
-    // 必须递归查找（实测 5 个 ADD 全在深层，浅层判据导致 adds=0 编译全空）。
-    if (isAdd) {
-      bool hasCfg = false;
-      QDirIterator cit(md,
-                       QStringList{QStringLiteral("character_config.ini"),
-                                   QStringLiteral("model_config.ini")},
-                       QDir::Files, QDirIterator::Subdirectories);
-      while (cit.hasNext()) { hasCfg = true; break; }
-      if (!hasCfg) isAdd = false;
-    }
-    // 兼容旧模组：没有 nsc_mod.json 但带 moddingapi 文件夹 + 注册数据的，仍视为 ADD。
-    if (!isAdd && !QFileInfo::exists(md + QStringLiteral("/nsc_mod.json"))) {
-      for (const QString& top : {QStringLiteral("Resources"),
-                                 QStringLiteral("Characters")}) {
-        QDirIterator it(md + QLatin1Char('/') + top,
-                        QStringList{QStringLiteral("moddingapi")},
-                        QDir::Dirs | QDir::NoDotAndDotDot,
-                        QDirIterator::Subdirectories);
-        if (it.hasNext()) { isAdd = true; break; }
-      }
+    for (const QString& top : {QStringLiteral("Resources"),
+                               QStringLiteral("Characters")}) {
+      QDirIterator it(md + QLatin1Char('/') + top,
+                      QStringList{QStringLiteral("moddingapi")},
+                      QDir::Dirs | QDir::NoDotAndDotDot,
+                      QDirIterator::Subdirectories);
+      if (it.hasNext()) { isAdd = true; break; }
     }
     if (isAdd && !out.contains(md)) out.append(md);
   }
@@ -1546,31 +1518,28 @@ static QString releasePacker(const QString& work)
 
 QString findToolchain(const QString& basePath)
 {
-  // 【黑屏根因 2026-12-14】原先判据 `cc.size() <= 2580` 把工具链里
-  // 2560B / 279 条的 vanilla characode 当成"正确"，而游戏 1.71 与
-  // NSC 2.0.1.1 编译产物要求的是 2584B / 280 条（含 9nns）。
-  // golden test 用的是 res/official/characode.bin.xfbin（2584B，正确），
-  // 编译却走了工具链的 2560B（错误）-> 基表与 golden 不一致 -> 黑屏。
-  // 修复：工具链 26 张表已用内嵌正确基表就地替换（备份在 mod-tools/backup/
-  // 2026-12-14_toolchain_tables_old）；判据收紧为"必须恰好 2584B"，
-  // 若将来工具链被还原成旧表则直接拒绝，避免再次用错基表编译。
+  // 编译工具链自包含在 MO2 管理器根目录：<MO2>/nsc-toolchain/ParamFiles/NSC。
+  // 相对路径基准 = MO2 根，绝不依赖外部 E:\NSC（那份是 Dlcwork2 版本，
+  // characode 只有 4 字节码、message 表与游戏 1.71 的 char_hi 版本不匹配，
+  // 会导致角色模型只剩描边）。
   // basePath 是 MO2 实例根（<MO2>/NARUTO X BORUTO）；MO2 根 = 它的父目录。
   const QFileInfo bi(basePath);
   const QString mo2Root = bi.absolutePath();
-  const auto rightCharacode = [](const QString& dir) -> bool {
-    const QString cc = dir + QStringLiteral("/characode.bin.xfbin");
-    // 2584 = NSC 2.0.1.1 / 游戏 1.71 的正确 characode（280 条，含 9nns）。
-    // 2560 = 缺 9nns 的 vanilla；<=2580 会把错表放进来。
-    return QFileInfo::exists(cc) && QFileInfo(cc).size() == 2584 &&
-           QFileInfo(dir + QStringLiteral("/characterSelectParam.xfbin")).isFile();
-  };
   const QString selfContained = mo2Root + QStringLiteral("/nsc-toolchain/ParamFiles/NSC");
-  if (rightCharacode(selfContained)) return selfContained;
+  // characode.bin.xfbin 是关键的 char_hi 判据：vanilla 是 2576B、Dlcwork2 是 2584B。
+  const QString cc = selfContained + QStringLiteral("/characode.bin.xfbin");
+  if (QFileInfo::exists(cc) && QFileInfo(cc).size() <= 2580 &&
+      QFileInfo(selfContained + QStringLiteral("/characterSelectParam.xfbin")).isFile()) {
+    return selfContained;
+  }
   // 兼容：basePath 本身直接就是 MO2 根的情况
   const QString selfContained2 = basePath + QStringLiteral("/nsc-toolchain/ParamFiles/NSC");
-  if (rightCharacode(selfContained2)) return selfContained2;
-  // 工具链基表版本不对 -> 返回空，让调用方 releaseBaseTables() 用内嵌的
-  // 2584B 正确基表（res/official，与 golden test 同一份）。
+  const QString cc2 = selfContained2 + QStringLiteral("/characode.bin.xfbin");
+  if (QFileInfo::exists(cc2) && QFileInfo(cc2).size() <= 2580 &&
+      QFileInfo(selfContained2 + QStringLiteral("/characterSelectParam.xfbin")).isFile()) {
+    return selfContained2;
+  }
+  // 最后回退：内嵌快照（releaseBaseTables 会在调用处处理，这里返回空）
   return QString();
 }
 
@@ -2200,23 +2169,6 @@ Result compile(const QString& basePath, const QString& profile,
               }
             }
             if (page < 0 || slot < 0) {
-              // 【roster 编辑器】若该角色的注册 ini 有显式 Page/Slot
-              // （EnableRosterChange=true + [CSP_code] 段），优先采用。
-              // 这是 MO2 内置拖拽名单编辑器写回的分配，编译器必须尊重，
-              // 否则用户拖动后仍被自动分配覆盖。
-              int xp = -1, xs = -1;
-              if (Roster::explicitSlotForFrag(m.frag, xp, xs)) {
-                page = xp;
-                slot = xs;
-                // 目标格若已被别的角色占用，让位到该页下一个空槽，避免两人挤一格。
-                while (used.contains(qMakePair(page, slot)) && slot < MAX_SLOT) ++slot;
-                if (used.contains(qMakePair(page, slot))) {
-                  page = -1;
-                  slot = -1;
-                }
-              }
-            }
-            if (page < 0 || slot < 0) {
               // ADD 或 replace 未找到旧槽：Page = 最大页, Slot = 第一个空槽。
               // 官方 2605-2608：slot==25（满）则 page++、slot=1。
               if (!findFreeSelectSlot(used, page, slot)) {
@@ -2238,8 +2190,6 @@ Result compile(const QString& basePath, const QString& profile,
               // 标记，不对应 XFBIN 记录字段；记录已随 merge 写入，无需处理。
               putLE32(b, e + COSTUME_OFF, static_cast<quint32>(i - before));
             }
-            // 记录本 mod 占用的槽位，供后续 mod 的 findFreeSelectSlot / 让位判定避让。
-            used.insert(qMakePair(page, slot));
             QFile o(dst);
             if (o.open(QIODevice::WriteOnly)) o.write(b);
           }
@@ -2590,11 +2540,8 @@ Result compile(const QString& basePath, const QString& profile,
   // 官方固定 CPK（resources_modmanager / cpk_assets）：内容与模组无关，
   // 从本地官方产物模板幂等复制到 staging。模板缺失时不伪造空 CPK。
   {
-    // 两个固定 CPK 与模组无关、本来就在游戏根 moddingapi/mods/base_game，
-    // 直接就地复用（size 相同则跳过），不需要任何额外模板目录。
-    const QStringList tpls = {
-        gameRoot + QStringLiteral("/moddingapi/mods/base_game"),
-        backupRoot + QStringLiteral("/cpk_baseline")};
+    const QStringList tpls = {basePath + QStringLiteral("/mod-tools/official_output"),
+                              backupRoot + QStringLiteral("/cpk_baseline")};
     const struct { const char* name; int prio; } fixed[] = {
         {"resources_modmanager.cpk", 31},
         {"cpk_assets.cpk", 32},
