@@ -4,6 +4,7 @@
 #include <QList>
 #include <QMap>
 #include <QPair>
+#include <QSet>
 #include <QString>
 
 namespace nsc {
@@ -61,6 +62,17 @@ QStringList configDirsOf(const QString& modDir);
 /// 反推 cfgDir 的注册 ini，读该角色（costume 0 的第一条 CSP_code）的显式 Page/Slot。
 /// 只有 EnableRosterChange=true 且 Page>=0、Slot>0 才算有效。找到返回 true。
 bool explicitSlotForFrag(const QString& frag, int& page, int& slot);
+
+/// 从工具链的原版 characterSelectParam.xfbin 读所有已占用的 (page,costume0 slot)。
+/// 供编辑器给 ADD 分配空槽时避让——绝不能沿用 ADD 碎片里写死的冲突位置。
+QSet<QPair<int, int>> vanillaOccupiedSlots(const QString& basePath);
+
+/// 在 0..pages-1 页 × slot 1..24 中找第一个未被原版占用、且未被 used 占用的
+/// 空 (page,slot)。slot 从 1 开始、跳过 lastSlot（最后一格，用户已知冲突）。
+/// 成功写入 page/slot 并返回 true。
+bool findFreeSlot(const QSet<QPair<int, int>>& occupied,
+                  const QSet<QPair<int, int>>& used,
+                  int pages, int lastSlot, int& page, int& slot);
 
 }  // namespace Roster
 }  // namespace nsc

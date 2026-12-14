@@ -420,5 +420,66 @@ QList<Entry> listAddEntries(const QString& basePath, const QString& profile,
   return out;
 }
 
+QSet<QPair<int, int>> vanillaOccupiedSlots(const QString& basePath)
+{
+  QSet<QPair<int, int>> out;
+  // 工具链原版表：<MO2根>/nsc-toolchain/ParamFiles/NSC/characterSelectParam.xfbin
+  // basePath 是实例根（<MO2>/NARUTO X BORUTO），MO2 根 = 其父目录。
+  const QFileInfo bi(basePath);
+  const QStringList cands{
+      bi.absolutePath() + QStringLiteral("/nsc-toolchain/ParamFiles/NSC/characterSelectParam.xfbin"),
+      basePath + QStringLiteral("/nsc-toolchain/ParamFiles/NSC/characterSelectParam.xfbin")};
+  QString path;
+  for (const QString& c : cands) {
+    if (QFileInfo::exists(c)) { path = c; break; }
+  }
+  if (path.isEmpty()) return out;
+
+  QFile f(path);
+  if (!f.open(QIODevice::ReadOnly)) return out;
+  const QByteArray b = f.readAll();
+  f.close();
+
+  int sof = -1, n = 0;
+  for (int s = 0x100; s + 16 <= b.size() && s < 0x400; s += 4) {
+    const quint32 v = le32(b, s);
+    if (v == 1000 || v == 1001 || v == 1002) {
+      const quint32 c = le32(b, s + 4);
+      if (c > 0 && c < 40000) { sof = s; n = int(c); break; }
+    }
+  }
+  if (sof < 0) return out;
+
+  const int ent = sof + 0x10;
+  constexpr int REC = 0x140;
+  for (int i = 0; i < n; ++i) {
+    const int e = ent + i * REC;
+    if (e + REC > b.size()) break;
+    const int page = int(le32(b, e + 0x08));
+    const int slot = int(le32(b, e + 0x0C));
+    const int costume = int(le32(b, e + 0x10));
+    // 只把 costume 0 的记录视为「占格」——同一格的多套服装不算多占。
+    if (costume == 0 && page >= 0 && slot > 0) out.insert(qMakePair(page, slot));
+  }
+  return out;
+}
+
+bool findFreeSlot(const QSet<QPair<int, int>>& occupied,
+                  const QSet<QPair<int, int>>& used,
+                  int pages, int lastSlot, int& page, int& slot)
+{
+  for (int p = 0; p < pages; ++p) {
+    for (int s = 1; s <= lastSlot; ++s) {
+      const QPair<int, int> k(p, s);
+      if (!occupied.contains(k) && !used.contains(k)) {
+        page = p;
+        slot = s;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 }  // namespace Roster
 }  // namespace nsc

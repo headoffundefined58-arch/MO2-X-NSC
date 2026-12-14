@@ -279,6 +279,13 @@ void NscRosterEditor::loadChars()
   const QList<Roster::Entry> entries =
       Roster::listAddEntries(m_basePath, m_profile, m_game);
 
+  // 【关键】ADD 碎片里的 Page/Slot 是作者打包时写死的，常与用户当前游戏的
+  // 原版选人表冲突（如舍人 P7/S11 压住大筒木一式 9ish00、玖辛奈 P1/S23
+  // 占最后一格）。官方 NSC 管理器加载时把这些值作废、按原版表重新找空槽。
+  // 这里同样处理：只有 ini 里由用户显式写过的 Page/Slot 才尊重，
+  // 否则一律按空槽重新分配，绝不沿用碎片写死值。
+  const QSet<QPair<int, int>> occupied = Roster::vanillaOccupiedSlots(m_basePath);
+
   // 按 iniPath 分组（一个 ini = 一个角色，多套服装共享 page/slot）
   QMap<QString, RosterChar> byIni;
   for (const auto& e : entries) {
@@ -292,6 +299,61 @@ void NscRosterEditor::loadChars()
     }
     if (!c.codes.contains(e.code)) c.codes.append(e.code);
   }
+
+  // 按模组名排序，保证每次打开分配结果稳定（不因 ini 遍历顺序漂移）。
+  QStringList keys = byIni.keys();
+  keys.sort();
+
+  QSet<QPair<int, int>> used;  // 本次分配给 ADD 的格，避免 ADD 之间再冲突
+  for (const QString& key : keys) {
+    RosterChar& c = byIni[key];
+
+    // 判断该角色是否有「用户显式保存过」的分配：
+    // 读它 ini 的显式表，只要任一 code 有 Page>=0 && Slot>0 就视为用户安排。
+    bool hasExplicit = false;
+    const QMap<QByteArray, Roster::Assign> assigns =
+        Roster::readAssignments(c.modDir, m_game);
+    for (const QByteArray& code : c.codes) {
+      const auto it = assigns.constFind(code.toLower());
+      if (it != assigns.constEnd() && it->page >= 0 && it->slot > 0) {
+        hasExplicit = true;
+        break;
+      }
+    }
+
+    // 显式位置若压在原版已占用格上，同样是坏的（碎片写死值就是这样混进
+    // ini 的），必须作废重分配。只有「显式存在 AND 不与原版冲突 AND 未被
+    // 其它 ADD 占用」才尊重——这才是用户真正拖出来的有效安排。
+    const QPair<int, int> cur(c.page, c.slot);
+    // slot 23/24 是每页最后一、二格——用户已确认该区放 ADD 会冲突，
+    // 即便 ini 里有值也一律作废重分配。
+    const bool lastTwo = c.slot >= 23;
+    const bool conflicts = occupied.contains(cur) || used.contains(cur) || lastTwo;
+    if (hasExplicit && c.page >= 0 && c.slot > 0 && !conflicts) {
+      used.insert(cur);
+      continue;
+    }
+
+    // 无显式分配（或只有碎片写死值）：作废，按原版表找真正空槽。
+    int p = -1, s = -1;
+    // lastSlot=22：避开每页最后一、二格（23/24）——用户已知该区会冲突。
+    if (Roster::findFreeSlot(occupied, used, 8, 22, p, s)) {
+      c.page = p;
+      c.slot = s;
+      used.insert(qMakePair(p, s));
+    } else {
+      // 22 格内无空位，退而求其次允许到 24（仍避开原版占用）。
+      if (Roster::findFreeSlot(occupied, used, 8, 24, p, s)) {
+        c.page = p;
+        c.slot = s;
+        used.insert(qMakePair(p, s));
+      } else {
+        c.page = -1;
+        c.slot = -1;  // 实在没空位，留未分配，让用户手动放
+      }
+    }
+  }
+
   for (auto it = byIni.constBegin(); it != byIni.constEnd(); ++it)
     m_chars.append(it.value());
 }
