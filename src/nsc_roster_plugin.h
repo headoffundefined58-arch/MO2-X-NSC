@@ -2,6 +2,7 @@
 
 #include "iplugin.h"
 #include "imoinfo.h"
+#include "iplugingame.h"
 
 #include <QObject>
 #include <QString>
@@ -39,5 +40,3 @@ private:
   MOBase::IOrganizer* m_organizer = nullptr;
   nsc::NscRosterEditor* m_editor = nullptr;
 };
-
-Q_DECLARE_METATYPE(nsc::NscRosterEditor*)

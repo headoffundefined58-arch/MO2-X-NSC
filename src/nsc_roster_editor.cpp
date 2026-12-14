@@ -6,17 +6,18 @@
 #include <QDropEvent>
 #include <QFont>
 #include <QFontDatabase>
-#include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QListWidget>
 #include <QListWidgetItem>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QPaintEvent>
 #include <QPainter>
+#include <QPalette>
 #include <QPushButton>
 #include <QVBoxLayout>
 #include <QMessageBox>
-#include <QToolTip>
 
 #include <algorithm>
 
@@ -119,7 +120,7 @@ void RosterGrid::dropEvent(QDropEvent* e)
 void RosterGrid::mouseDoubleClickEvent(QMouseEvent* e)
 {
   int page = -1, slot = -1;
-  if (!cellAt(e->pos(), page, slot)) return;
+  if (!cellAt(e->position().toPoint(), page, slot)) return;
   const int idx = (page >= 0 && page < m_pages && slot >= 0 && slot <= 24)
                       ? m_occupant.value(page * 25 + slot, -1)
                       : -1;
@@ -193,7 +194,7 @@ NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& profile
 
   auto* refreshBtn = new QPushButton(QStringLiteral("刷新"));
   auto* clearBtn = new QPushButton(QStringLiteral("清除全部分配"));
-  auto* saveBtn = new QPushButton(QStringLiteral("保存并重新编译"));
+  auto* saveBtn = new QPushButton(QStringLiteral("保存分配"));
   connect(refreshBtn, &QPushButton::clicked, this, &NscRosterEditor::refresh);
   connect(clearBtn, &QPushButton::clicked, this, &NscRosterEditor::clearAll);
   connect(saveBtn, &QPushButton::clicked, this, &NscRosterEditor::save);
@@ -351,7 +352,7 @@ void NscRosterEditor::save()
     return;
   }
   QMessageBox::information(this, QStringLiteral("已保存"),
-      QStringLiteral("已写回 %1 个角色的分配。\n关闭本窗口后，下次启动游戏会自动重新编译。").arg(written));
+      QStringLiteral("已写回 %1 个角色的分配。\n下次启动游戏时会按新分配重新编译。").arg(written));
 }
 
 }  // namespace nsc

@@ -3,13 +3,19 @@
 #include <QByteArray>
 #include <QDialog>
 #include <QList>
+#include <QListWidget>
 #include <QVector>
+#include <QSize>
 #include <QString>
 
 #include "nsc_roster.h"
 
+class QDragEnterEvent;
+class QDragMoveEvent;
+class QDropEvent;
 class QLabel;
-class QListWidget;
+class QMouseEvent;
+class QPaintEvent;
 class QPushButton;
 
 namespace nsc {
@@ -44,6 +50,7 @@ class RosterGrid : public QWidget
 public:
   explicit RosterGrid(QWidget* parent = nullptr);
   void setData(int pages, const QVector<int>& occupant);  ///< occupant[page*25+slot] = charIndex 或 -1
+  QSize sizeHint() const override;
 signals:
   void charDropped(int charIndex, int page, int slot);
   void charReturned(int charIndex);
