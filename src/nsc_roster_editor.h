@@ -86,6 +86,7 @@ private slots:
 
 private:
   void rebuild();
+  void rebuildPool();
   void loadChars();
   int maxPage() const;
 
