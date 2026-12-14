@@ -1,4 +1,5 @@
 #include "nsc_cpk.h"
+#include "nsc_roster.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -2191,6 +2192,23 @@ Result compile(const QString& basePath, const QString& profile,
               }
             }
             if (page < 0 || slot < 0) {
+              // 【roster 编辑器】若该角色的注册 ini 有显式 Page/Slot
+              // （EnableRosterChange=true + [CSP_code] 段），优先采用。
+              // 这是 MO2 内置拖拽名单编辑器写回的分配，编译器必须尊重，
+              // 否则用户拖动后仍被自动分配覆盖。
+              int xp = -1, xs = -1;
+              if (Roster::explicitSlotForFrag(m.frag, xp, xs)) {
+                page = xp;
+                slot = xs;
+                // 目标格若已被别的角色占用，让位到该页下一个空槽，避免两人挤一格。
+                while (used.contains(qMakePair(page, slot)) && slot < MAX_SLOT) ++slot;
+                if (used.contains(qMakePair(page, slot))) {
+                  page = -1;
+                  slot = -1;
+                }
+              }
+            }
+            if (page < 0 || slot < 0) {
               // ADD 或 replace 未找到旧槽：Page = 最大页, Slot = 第一个空槽。
               // 官方 2605-2608：slot==25（满）则 page++、slot=1。
               if (!findFreeSelectSlot(used, page, slot)) {
@@ -2212,6 +2230,8 @@ Result compile(const QString& basePath, const QString& profile,
               // 标记，不对应 XFBIN 记录字段；记录已随 merge 写入，无需处理。
               putLE32(b, e + COSTUME_OFF, static_cast<quint32>(i - before));
             }
+            // 记录本 mod 占用的槽位，供后续 mod 的 findFreeSelectSlot / 让位判定避让。
+            used.insert(qMakePair(page, slot));
             QFile o(dst);
             if (o.open(QIODevice::WriteOnly)) o.write(b);
           }
