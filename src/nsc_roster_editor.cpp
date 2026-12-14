@@ -228,14 +228,14 @@ NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& profile
 
   auto* root = new QVBoxLayout(this);
   auto* head = new QHBoxLayout();
-  auto* title = new QLabel(QStringLiteral("拖拽左侧角色到右侧 page/slot 格子；双击格子放回角色池。"));
+  auto* title = new QLabel(QStringLiteral("拖拽左侧角色到右侧格子；双击格子放回角色池。"));
   title->setFont(cjkFontRoster(font()));
   head->addWidget(title, 1);
 
   auto* refreshBtn = new QPushButton(QStringLiteral("刷新"));
-  auto* restoreBtn = new QPushButton(QStringLiteral("还原点 (Restore Roster)"));
+  auto* restoreBtn = new QPushButton(QStringLiteral("还原点"));
   auto* clearBtn = new QPushButton(QStringLiteral("清除全部分配"));
-  auto* saveBtn = new QPushButton(QStringLiteral("保存分配 (Save Roster)"));
+  auto* saveBtn = new QPushButton(QStringLiteral("保存分配"));
   connect(refreshBtn, &QPushButton::clicked, this, &NscRosterEditor::refresh);
   connect(restoreBtn, &QPushButton::clicked, this, &NscRosterEditor::restoreRoster);
   connect(clearBtn, &QPushButton::clicked, this, &NscRosterEditor::clearAll);
@@ -465,18 +465,14 @@ void NscRosterEditor::save()
     return;
   }
   QMessageBox::information(this, QStringLiteral("已保存"),
-      QStringLiteral("已写回 %1 个角色的分配。\n下次启动游戏时会按新分配重新编译。").arg(written));
+      QStringLiteral("已保存 %1 个角色的分配。").arg(written));
 }
 
 void NscRosterEditor::restoreRoster()
 {
   const auto ans = QMessageBox::question(
-      this, QStringLiteral("还原点 / Restore Roster"),
-      QStringLiteral("确定还原名单？\n\n"
-                     "与 NSC 管理器一致：所有启用 ADD 的 character_config.ini / "
-                     "model_config.ini 将写入 EnableRosterChange=false，"
-                     "并清除各 [CSP_code] 段的 Page/Slot/Costume。\n"
-                     "下次启动游戏按原版选人表重编。"),
+      this, QStringLiteral("还原点"),
+      QStringLiteral("确定还原名单？"),
       QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
   if (ans != QMessageBox::Yes) return;
 
@@ -495,8 +491,7 @@ void NscRosterEditor::restoreRoster()
     QMessageBox::warning(this, QStringLiteral("还原失败"), errs.join(QLatin1Char('\n')));
   else
     QMessageBox::information(this, QStringLiteral("已还原"),
-        QStringLiteral("已还原 %1 个 ini（EnableRosterChange=false，清除显式分配）。\n"
-                       "角色名单已恢复原版。").arg(done));
+        QStringLiteral("已还原 %1 个角色。").arg(done));
   refresh();
 }
 
