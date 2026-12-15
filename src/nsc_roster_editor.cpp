@@ -102,6 +102,30 @@ static void expandCostumeCodes(RosterChar& c)
   c.codes = expanded;
 }
 
+/// code 的绝对角色 base：末尾两位数字之前的字母数字部分。
+/// kush04 -> kush ; 2tnd_01 -> 2tnd_ ; 3kkb00_xxx -> 保持整体（无两位数字结尾）。
+static QByteArray costumeBase(const QByteArray& code)
+{
+  QByteArray base;
+  int idx = 0;
+  if (costumeBaseOf(code, base, idx)) return base;
+  return code;
+}
+
+/// 原版忍者加时装 vs 添加忍者：
+/// base（去掉末两位服装号）命中原版角色 base => 给原版忍者加时装，
+/// 不是新忍者，不占新槽位；其 code 直接并入对应原版格的服装列表。
+static bool isVanillaAddon(const QByteArray& code,
+                           const QSet<QByteArray>& vanillaBases)
+{
+  const QByteArray base = costumeBase(code);
+  if (base.isEmpty()) return false;
+  // 也接受 base 前 4 字符匹配（如 2tnd_ 命中原版 2tnd）。
+  if (vanillaBases.contains(base)) return true;
+  if (base.size() >= 4 && vanillaBases.contains(base.left(4))) return true;
+  return false;
+}
+
 // ---------------------------------------------------------------------------
 // AvatarGrid：占位忍者/占位时装共用的头像格绘制与拖拽
 // ---------------------------------------------------------------------------
@@ -576,11 +600,19 @@ QPixmap NscRosterEditor::iconFor(const QByteArray& code) const
   const QString c = QString::fromUtf8(code).trimmed();
   QPixmap pm(QStringLiteral(":/nsc/icons/") + c + QStringLiteral(".png"));
   if (!pm.isNull()) return pm;
-  // 服装 code（末位非 0）回退到同角色的 00 头像。
+  // 服装 code 回退到同角色的 00 头像。
+  // 标准 kush01 -> kush00；带下划线 2tnd_01 -> 2tnd00；超长码取前 4 位。
   if (c.size() > 2) {
-    const QString base = c.left(c.size() - 2);
-    QPixmap pm2(QStringLiteral(":/nsc/icons/") + base + QStringLiteral("00.png"));
-    if (!pm2.isNull()) return pm2;
+    const QByteArray base = costumeBase(code);
+    const QString b = QString::fromUtf8(base);
+    QStringList cands;
+    cands << (b + QStringLiteral("00.png"));
+    if (b.size() >= 4) cands << (b.left(4) + QStringLiteral("00.png"));
+    cands << (c.left(c.size() - 2) + QStringLiteral("00.png"));
+    for (const QString& name : cands) {
+      QPixmap pm2(QStringLiteral(":/nsc/icons/") + name);
+      if (!pm2.isNull()) return pm2;
+    }
   }
   return QPixmap(QString::fromUtf8(kTemplateIcon));
 }
@@ -611,11 +643,25 @@ void NscRosterEditor::loadChars()
   const QList<Roster::Entry> entries =
       Roster::listAddEntries(m_basePath, m_profile, m_game);
 
+  // 原版角色 base 集合：用于区分「给原版忍者加时装」与「添加新忍者」。
+  QSet<QByteArray> vanillaBases;
+  for (const auto& row : m_vanillaRows) vanillaBases.insert(row.code.left(4));
+
   // ADD 碎片写死的 Page/Slot 不能当默认安排：只有 ini 显式保存过且不冲突
   // 才尊重，否则按完整原版表找空槽。
   QMap<QString, RosterChar> byIni;
+  m_vanillaAddons.clear();
   for (const auto& e : entries) {
     if (e.iniPath.isEmpty()) continue;
+
+    // 原版加时装：不占新槽位、不作为占位忍者，直接并入对应原版格服装列表。
+    if (isVanillaAddon(e.code, vanillaBases)) {
+      const int key = e.page * 25 + e.slot;
+      if (!m_vanillaAddons[key].contains(e.code))
+        m_vanillaAddons[key].append(e.code);
+      continue;
+    }
+
     RosterChar& c = byIni[e.iniPath];
     if (c.iniPath.isEmpty()) {
       c.iniPath = e.iniPath;
@@ -678,6 +724,18 @@ void NscRosterEditor::rebuildSlots()
     if (row.page != m_currentPage || row.slot < 1 || row.slot > 24) continue;
     cells[row.slot].codes.append(row.code);
     cells[row.slot].icons.append(iconFor(row.code));
+  }
+  // 原版忍者加的时装：并入对应原版格的服装列表，用内嵌原版头像。
+  for (auto it = m_vanillaAddons.constBegin(); it != m_vanillaAddons.constEnd(); ++it) {
+    const int key = it.key();
+    if (key / 25 != m_currentPage) continue;
+    const int slot = key % 25;
+    if (slot < 1 || slot > 24) continue;
+    for (const auto& code : it.value()) {
+      if (cells[slot].codes.contains(code)) continue;
+      cells[slot].codes.append(code);
+      cells[slot].icons.append(iconFor(code));
+    }
   }
   m_slotOwner.clear();
   for (int i = 0; i < m_chars.size(); ++i) {

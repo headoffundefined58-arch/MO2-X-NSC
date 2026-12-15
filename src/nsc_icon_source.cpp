@@ -94,8 +94,9 @@ QMap<int, QByteArray> IconSource::iconIdsByCostume(const QByteArray& plain)
       if (!alnum) { ok = false; break; }
     }
     if (!ok || quint8(plain[i + 4]) != 0) continue;
-    // 跳过 XFBIN 结构里的 "icon"/"age0"/"ndex" 等：这些出现在前 200 字节。
-    if (i < 200) continue;
+    // 跳过 XFBIN 头/索引结构里的噪声 id：nary/ndex/icon/age0/ndex
+    // 固定出现在偏移 93/122/163/169/175；真正的 icon id 表在偏移 >= 250。
+    if (i < 250) continue;
     ids.append(plain.mid(i, 4));
     i += 4;  // 跳过该 id 的 4 字符，避免重叠匹配
   }
@@ -186,8 +187,8 @@ QByteArray IconSource::iconPng(const QString& modDir, const QByteArray& code)
     }
   }
 
-  // 2) 兜底：模组主头像
-  if (result.isEmpty()) result = modPrimaryPng(modDir);
+  // 2) 不再用 charicon_p 排序第一个当兜底：那可能是别的角色（如卡卡西模组
+  // 取到 2lar）。找不到匹配 icon_id 就返回空，由调用方回退内嵌原版头像。
 
   m_cache.insert(key, result);
   return result;
