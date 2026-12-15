@@ -635,7 +635,8 @@ void NscRosterEditor::rebuildSlots()
     GameSlots::Cell cell;
     for (const auto& code : c.codes) {
       cell.codes.append(code);
-      cell.icons.append(iconFor(code));
+      // ADD 的 code 不在内嵌原版图标里，统一用画廊缓存里的作者头像。
+      cell.icons.append(iconForMod(c.modDir));
     }
     cell.isAdd = true;
     cells[c.slot] = cell;
@@ -682,7 +683,8 @@ void NscRosterEditor::showPlaceholderCostumes(int charIndex)
   const RosterChar& c = m_chars.at(charIndex);
   QVector<QPixmap> icons;
   icons.reserve(c.codes.size());
-  for (const auto& code : c.codes) icons.append(iconFor(code));
+  // 占位时装也是 ADD：用画廊缓存头像，不再落到模板图。
+  for (int i = 0; i < c.codes.size(); ++i) icons.append(iconForMod(c.modDir));
   m_placeholderCostumes->setCostumes(charIndex, c.codes, icons);
 }
 
