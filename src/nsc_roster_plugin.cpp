@@ -110,10 +110,11 @@ QList<MOBase::PluginSetting> NscRosterPlugin::settings() const
   return {};
 }
 
-Requirements NscRosterPlugin::requirements() const
+std::vector<std::shared_ptr<const MOBase::IPluginRequirement>>
+NscRosterPlugin::requirements() const
 {
   // 用 gameShort() 的同一套判断，保证只在 NSC / NS4 实例里出现工具菜单项。
-  return Requirements::basic(
+  return {MOBase::PluginRequirementFactory::basic(
       [](MOBase::IOrganizer* o) -> bool {
         if (!o) return false;
         const MOBase::IPluginGame* game = o->managedGame();

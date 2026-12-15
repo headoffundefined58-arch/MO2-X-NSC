@@ -39,7 +39,8 @@ public:
   QList<MOBase::PluginSetting> settings() const override;
   /// 只在 NSC / NS4 实例启用；其他游戏下 MO2 会把本插件标为不适用，
   /// 工具菜单里不出现。
-  Requirements requirements() const override;
+  std::vector<std::shared_ptr<const MOBase::IPluginRequirement>>
+  requirements() const override;
 
   // --- IPluginTool（出现在 MO2「工具」菜单） ---
   QString displayName() const override;
