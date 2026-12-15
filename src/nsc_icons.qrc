@@ -1,5 +1,6 @@
 <RCC>
   <qresource prefix="/nsc/icons">
+    <file alias="template_icon.png">icons/template_icon.png</file>
     <file alias="1fir00.png">icons/1fir00.png</file>
     <file alias="1gar00.png">icons/1gar00.png</file>
     <file alias="1hak00.png">icons/1hak00.png</file>
