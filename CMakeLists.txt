@@ -105,6 +105,8 @@ add_library(nsc_roster MODULE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_roster_plugin.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_roster_editor.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_roster_editor.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_icon_source.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_icon_source.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_roster.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_roster.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_icons.qrc"

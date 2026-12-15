@@ -54,6 +54,54 @@ QFont cjkFontRoster(const QFont& base)
   return f;
 }
 
+/// CSP_code 末尾两位 = 时装序号；其余部分是绝对的角色代码。
+/// 例：kush04 -> base=kush, index=4；8tnr_lx00 -> base=8tnr_lx, index=0。
+static bool costumeBaseOf(const QByteArray& code, QByteArray& base, int& index)
+{
+  if (code.size() < 5 || code.size() > 10) return false;
+  const char a = code.at(code.size() - 2);
+  const char b = code.at(code.size() - 1);
+  if (a < '0' || a > '9' || b < '0' || b > '9') return false;
+  bool ok = false;
+  index = code.right(2).toInt(&ok);
+  if (!ok || index < 0 || index > 31) return false;
+  base = code.left(code.size() - 2);
+  for (char ch : base) {
+    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) return true;
+  }
+  return false;
+}
+
+/// 原版忍者加时装时，ini/CSP 表可能只给出新增的那套 code。
+/// 按绝对角色代码补齐 base00..baseN，避免用户手动填中间号。
+static void expandCostumeCodes(RosterChar& c)
+{
+  if (c.codes.isEmpty()) return;
+  QList<QByteArray> bases;
+  QMap<QByteArray, int> maxIndex;
+  QList<QByteArray> others;
+  for (const QByteArray& code : c.codes) {
+    QByteArray base;
+    int idx = 0;
+    if (costumeBaseOf(code, base, idx)) {
+      if (!bases.contains(base)) bases.append(base);
+      maxIndex[base] = qMax(maxIndex.value(base, -1), idx);
+    } else {
+      others.append(code);
+    }
+  }
+  if (bases.isEmpty()) return;
+
+  QList<QByteArray> expanded;
+  for (const QByteArray& base : bases) {
+    const int last = qMin(maxIndex.value(base, 0), 31);
+    for (int i = 0; i <= last; ++i)
+      expanded.append(base + QByteArray::number(i).rightJustified(2, '0'));
+  }
+  expanded.append(others);
+  c.codes = expanded;
+}
+
 // ---------------------------------------------------------------------------
 // AvatarGrid：占位忍者/占位时装共用的头像格绘制与拖拽
 // ---------------------------------------------------------------------------
@@ -494,6 +542,7 @@ NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& profile
   connect(restoreBtn, &QPushButton::clicked, this, &NscRosterEditor::restoreRoster);
   connect(saveBtn, &QPushButton::clicked, this, &NscRosterEditor::save);
 
+  m_iconSource = new IconSource::IconSource(m_basePath + QStringLiteral("/mods"));
   m_vanillaRows = Roster::vanillaRows(m_game);
   m_vanilla = Roster::vanillaOccupiedSlots(m_basePath, m_game);
   loadChars();
@@ -536,23 +585,24 @@ QPixmap NscRosterEditor::iconFor(const QByteArray& code) const
   return QPixmap(QString::fromUtf8(kTemplateIcon));
 }
 
-/// ADD 头像：优先 MO2 画廊缓存 <MO2根>/plugins/nsc_gallery_cache/<模组名>/mod_icon.png
-/// （用户的 nsc_gallery 插件安装模组时移入），其次模组根 mod_icon.png，最后模板图。
-QPixmap NscRosterEditor::iconForMod(const QString& modDir) const
+/// ADD 头像：从模组资产 charicon XFBIN 提取的真实角色图标（xorshift128 解密 +
+/// 内嵌 PNG）。mod_icon.png 是 NSC 管理器展示模组信息的图，不是角色头像，不再使用。
+QPixmap NscRosterEditor::iconForMod(const QString& modDir, const QByteArray& code) const
 {
-  if (!modDir.isEmpty()) {
-    const QString modName = QFileInfo(modDir).fileName();
-    const QString cacheDir = QFileInfo(m_basePath).absolutePath() +
-        QStringLiteral("/plugins/nsc_gallery_cache/") + modName;
-    const QStringList cands{
-        cacheDir + QStringLiteral("/mod_icon.png"),
-        modDir + QStringLiteral("/mod_icon.png")};
-    for (const QString& p : cands) {
-      QPixmap pm(p);
-      if (!pm.isNull()) return pm;
+  const QString key = modDir + QLatin1Char('|') + QString::fromUtf8(code);
+  const auto cached = m_modIconCache.constFind(key);
+  if (cached != m_modIconCache.constEnd()) return cached.value();
+
+  QPixmap pm;
+  if (!modDir.isEmpty() && m_iconSource) {
+    const QByteArray png = m_iconSource->iconPng(modDir, code);
+    if (!png.isEmpty()) {
+      pm.loadFromData(png, "PNG");
     }
   }
-  return QPixmap(QString::fromUtf8(kTemplateIcon));
+  if (pm.isNull()) pm = QPixmap(QString::fromUtf8(kTemplateIcon));
+  m_modIconCache.insert(key, pm);
+  return pm;
 }
 
 void NscRosterEditor::loadChars()
@@ -581,6 +631,7 @@ void NscRosterEditor::loadChars()
   QSet<QPair<int, int>> used;
   for (const QString& key : keys) {
     RosterChar& c = byIni[key];
+    expandCostumeCodes(c);
     bool hasExplicit = false;
     const QMap<QByteArray, Roster::Assign> assigns =
         Roster::readAssignments(c.modDir, m_game);
@@ -635,8 +686,8 @@ void NscRosterEditor::rebuildSlots()
     GameSlots::Cell cell;
     for (const auto& code : c.codes) {
       cell.codes.append(code);
-      // ADD 的 code 不在内嵌原版图标里，统一用画廊缓存里的作者头像。
-      cell.icons.append(iconForMod(c.modDir));
+      // ADD 头像取自模组资产 charicon XFBIN（真实角色图标，非 mod_icon.png）。
+      cell.icons.append(iconForMod(c.modDir, code));
     }
     cell.isAdd = true;
     cells[c.slot] = cell;
@@ -650,7 +701,8 @@ void NscRosterEditor::rebuildPlaceholders()
 {
   QVector<QPixmap> icons;
   icons.reserve(m_chars.size());
-  for (const auto& c : m_chars) icons.append(iconForMod(c.modDir));
+  for (const auto& c : m_chars)
+    icons.append(iconForMod(c.modDir, c.codes.isEmpty() ? QByteArray() : c.codes.first()));
   m_placeholders->setChars(m_chars, icons);
   m_placeholders->setSelected(m_selectedPlaceholder);
 }
@@ -683,8 +735,8 @@ void NscRosterEditor::showPlaceholderCostumes(int charIndex)
   const RosterChar& c = m_chars.at(charIndex);
   QVector<QPixmap> icons;
   icons.reserve(c.codes.size());
-  // 占位时装也是 ADD：用画廊缓存头像，不再落到模板图。
-  for (int i = 0; i < c.codes.size(); ++i) icons.append(iconForMod(c.modDir));
+  // 占位时装：按各自 CSP_code 取对应服装的真实角色图标。
+  for (int i = 0; i < c.codes.size(); ++i) icons.append(iconForMod(c.modDir, c.codes.at(i)));
   m_placeholderCostumes->setCostumes(charIndex, c.codes, icons);
 }
 

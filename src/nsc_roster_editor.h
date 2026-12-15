@@ -13,6 +13,7 @@
 #include <QSet>
 
 #include "nsc_roster.h"
+#include "nsc_icon_source.h"
 
 class QDragEnterEvent;
 class QDragMoveEvent;
@@ -184,7 +185,10 @@ private:
   int maxPage() const;
   int firstFreeSlotOnPage(int page) const;
   QPixmap iconFor(const QByteArray& code) const;
-  QPixmap iconForMod(const QString& modDir) const;
+  /// 从模组资产 charicon XFBIN 提取的真实角色头像（非 mod_icon.png）。
+  QPixmap iconForMod(const QString& modDir, const QByteArray& code) const;
+  IconSource::IconSource* m_iconSource = nullptr;  ///< 模组真实头像提取器
+  mutable QMap<QString, QPixmap> m_modIconCache;   ///< modDir|code -> 头像
 
   QString m_basePath;
   QString m_profile;
