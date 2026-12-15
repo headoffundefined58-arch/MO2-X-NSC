@@ -106,6 +106,7 @@ private:
   void showSlotCostumes(int slot);
   void showPlaceholderCostumes(int charIndex);
   int maxPage() const;
+  int firstFreeSlotOnPage(int page) const;
   QPixmap iconFor(const QByteArray& code) const;
 
   QString m_basePath;
