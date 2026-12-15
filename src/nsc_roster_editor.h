@@ -9,6 +9,7 @@
 #include <QString>
 #include <QMap>
 #include <QPixmap>
+#include <QPoint>
 #include <QSet>
 
 #include "nsc_roster.h"
@@ -16,6 +17,7 @@
 class QDragEnterEvent;
 class QDragMoveEvent;
 class QDropEvent;
+class QMimeData;
 class QMouseEvent;
 class QPaintEvent;
 class QSpinBox;
@@ -41,25 +43,63 @@ struct RosterChar {
   }
 };
 
-/// 占位忍者列表：拖拽源。item 的 UserRole 存 RosterChar 索引。
-/// 重写 mimeData 让 QListWidget 默认拖拽携带自定义格式（GameSlots 只认它）。
-class PlaceholderList : public QListWidget
-{
-  Q_OBJECT
-public:
-  explicit PlaceholderList(QWidget* parent = nullptr);
-protected:
-  QMimeData* mimeData(const QList<QListWidgetItem*>& items) const override;
+/// 头像格数据：占位忍者/占位时装也用与游戏槽位相同的绘制。
+struct AvatarTile {
+  QString code;
+  QPixmap icon;
+  int charIndex = -1;    ///< 对应 RosterChar 索引
+  int costumeIndex = -1; ///< 时装序号；占位忍者为 -1
+  QString badge;         ///< 右下角短标记（×N / 序号）
 };
 
-/// 占位时装列表：拖拽源。item 的 UserRole = charIndex，UserRole+1 = costumeIndex。
-class PlaceholderCostumeList : public QListWidget
+/// 头像网格基类：3 列、头像填满、底部黑条显示代码 + 短标记。
+/// 与 GameSlots 共用一套尺寸/配色/绘制，拖拽时写自定义 MIME。
+class AvatarGrid : public QWidget
 {
   Q_OBJECT
 public:
-  explicit PlaceholderCostumeList(QWidget* parent = nullptr);
+  explicit AvatarGrid(QWidget* parent = nullptr);
+  QSize sizeHint() const override;
+  void setTiles(const QVector<AvatarTile>& tiles);
+  void setSelected(int index);
+signals:
+  void clicked(int index);
 protected:
-  QMimeData* mimeData(const QList<QListWidgetItem*>& items) const override;
+  void mousePressEvent(QMouseEvent* e) override;
+  void mouseMoveEvent(QMouseEvent* e) override;
+  void paintEvent(QPaintEvent* e) override;
+  virtual QMimeData* mimeDataFor(int index) const = 0;
+  int tileAt(const QPoint& pos, int& index) const;
+  QVector<AvatarTile> m_tiles;
+private:
+  QPoint m_pressPos;
+  int m_pressed = -1;
+  int m_selected = -1;
+};
+
+/// 占位忍者头像网格：整组 CSP_code 可拖入游戏槽位/时装列表。
+class PlaceholderGrid : public AvatarGrid
+{
+  Q_OBJECT
+public:
+  explicit PlaceholderGrid(QWidget* parent = nullptr);
+  void setChars(const QList<RosterChar>& chars, const QVector<QPixmap>& icons);
+protected:
+  QMimeData* mimeDataFor(int index) const override;
+};
+
+/// 占位时装头像网格：单个 code 可拖入时装列表。
+class PlaceholderCostumeGrid : public AvatarGrid
+{
+  Q_OBJECT
+public:
+  explicit PlaceholderCostumeGrid(QWidget* parent = nullptr);
+  void setCostumes(int charIndex, const QList<QByteArray>& codes,
+                   const QVector<QPixmap>& icons);
+protected:
+  QMimeData* mimeDataFor(int index) const override;
+private:
+  int m_charIndex = -1;
 };
 
 /// 时装列表：可接收占位忍者/占位时装的拖入。
@@ -129,7 +169,7 @@ private slots:
   void onPageChanged(int page);
   void onSlotClicked(int slot);
   void onSlotCleared(int slot);
-  void onPlaceholderClicked(QListWidgetItem* item);
+  void onPlaceholderClicked(int index);
   void onCharDropped(int charIndex, int slot);
   void onCostumeDropped(int charIndex, int costumeIndex);
   void onCharCostumeDropped(int charIndex);
@@ -157,8 +197,8 @@ private:
   GameSlots* m_slots = nullptr;
   QVector<GameSlots::Cell> m_currentCells;  ///< 当前页 1..24 格的显示数据
   CostumeList* m_slotCostumes = nullptr;
-  PlaceholderList* m_placeholders = nullptr;
-  PlaceholderCostumeList* m_placeholderCostumes = nullptr;
+  PlaceholderGrid* m_placeholders = nullptr;
+  PlaceholderCostumeGrid* m_placeholderCostumes = nullptr;
   QSpinBox* m_pageSpin = nullptr;
   int m_currentPage = 0;
   int m_selectedSlot = 1;

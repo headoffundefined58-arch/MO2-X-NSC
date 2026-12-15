@@ -1,6 +1,8 @@
 #include "nsc_roster_editor.h"
 
+#include <QApplication>
 #include <QColor>
+#include <QDrag>
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
@@ -17,7 +19,10 @@
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPalette>
+#include <QPen>
+#include <QPoint>
 #include <QPushButton>
+#include <QRect>
 #include <QSpinBox>
 #include <QVBoxLayout>
 #include <QMessageBox>
@@ -29,6 +34,12 @@ namespace nsc {
 
 // 头像回退：内嵌的模板图（NSC 管理器 Resources/TemplateImages/template_icon.png）
 static const char* kTemplateIcon = ":/nsc/icons/template_icon.png";
+
+// 头像格统一布局：游戏槽位 / 占位忍者 / 占位时装共用。
+constexpr int kGridX0 = 6, kGridY0 = 6;
+constexpr int kGridCW = 92, kGridCH = 78;
+constexpr int kGridGapX = 4, kGridGapY = 4;
+constexpr int kGridCols = 3, kGridRows = 8;
 
 QFont cjkFontRoster(const QFont& base)
 {
@@ -43,41 +54,204 @@ QFont cjkFontRoster(const QFont& base)
   return f;
 }
 
-/// 占位忍者拖拽：把 charIndex 同时写进自定义 MIME（GameSlots/CostumeList 认）。
-QMimeData* PlaceholderList::mimeData(const QList<QListWidgetItem*>& items) const
+// ---------------------------------------------------------------------------
+// AvatarGrid：占位忍者/占位时装共用的头像格绘制与拖拽
+// ---------------------------------------------------------------------------
+AvatarGrid::AvatarGrid(QWidget* parent) : QWidget(parent)
 {
-  QMimeData* md = QListWidget::mimeData(items);
-  if (!items.isEmpty()) {
-    const int idx = items.first()->data(Qt::UserRole).toInt();
-    QByteArray ba;
-    ba.setNum(idx);
-    md->setData(QString::fromUtf8(kRosterCharMime), ba);
+  setMouseTracking(true);
+  setFont(cjkFontRoster(font()));
+}
+
+QSize AvatarGrid::sizeHint() const
+{
+  const int rows = qMax(kGridRows, (m_tiles.size() + kGridCols - 1) / kGridCols);
+  return QSize(kGridX0 * 2 + kGridCols * kGridCW + (kGridCols - 1) * kGridGapX,
+               kGridY0 + rows * (kGridCH + kGridGapY) - kGridGapY + 26);
+}
+
+void AvatarGrid::setTiles(const QVector<AvatarTile>& tiles)
+{
+  m_tiles = tiles;
+  if (m_selected >= m_tiles.size()) m_selected = -1;
+  if (m_pressed >= m_tiles.size()) m_pressed = -1;
+  updateGeometry();
+  update();
+}
+
+void AvatarGrid::setSelected(int index)
+{
+  if (index < 0 || index >= m_tiles.size()) index = -1;
+  if (m_selected == index) return;
+  m_selected = index;
+  update();
+}
+
+int AvatarGrid::tileAt(const QPoint& pos, int& index) const
+{
+  const int col = (pos.x() - kGridX0) / (kGridCW + kGridGapX);
+  const int row = (pos.y() - kGridY0) / (kGridCH + kGridGapY);
+  if (col < 0 || col >= kGridCols || row < 0) return false;
+  const int x = pos.x() - kGridX0 - col * (kGridCW + kGridGapX);
+  const int y = pos.y() - kGridY0 - row * (kGridCH + kGridGapY);
+  if (x < 0 || x > kGridCW || y < 0 || y > kGridCH) return false;
+  const int idx = row * kGridCols + col;
+  if (idx < 0 || idx >= m_tiles.size()) return false;
+  index = idx;
+  return true;
+}
+
+void AvatarGrid::mousePressEvent(QMouseEvent* e)
+{
+  const QPoint pos = e->position().toPoint();
+  int idx = -1;
+  if (tileAt(pos, idx)) {
+    m_pressed = idx;
+    m_pressPos = pos;
+    setSelected(idx);
+  } else {
+    m_pressed = -1;
+    setSelected(-1);
   }
+  emit clicked(m_selected);
+}
+
+void AvatarGrid::mouseMoveEvent(QMouseEvent* e)
+{
+  if (m_pressed < 0) return;
+  if ((e->position().toPoint() - m_pressPos).manhattanLength() <
+      QApplication::startDragDistance())
+    return;
+
+  QMimeData* md = mimeDataFor(m_pressed);
+  if (!md) return;
+  QDrag drag(this);
+  drag.setMimeData(md);
+  QPixmap pm = m_tiles.at(m_pressed).icon;
+  if (pm.isNull()) pm = QPixmap(QString::fromUtf8(kTemplateIcon));
+  drag.setPixmap(pm.scaled(QSize(64, 64), Qt::KeepAspectRatio,
+                           Qt::SmoothTransformation));
+  drag.setHotSpot(QPoint(32, 32));
+  drag.exec(Qt::CopyAction);
+  m_pressed = -1;
+}
+
+void AvatarGrid::paintEvent(QPaintEvent*)
+{
+  QPainter p(this);
+  p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+  p.fillRect(rect(), palette().color(QPalette::Window));
+
+  QFont f = font();
+  f.setPointSize(9);
+  f.setBold(true);
+  p.setFont(f);
+  QFontMetrics fm(f);
+
+  for (int i = 0; i < m_tiles.size(); ++i) {
+    const AvatarTile& t = m_tiles.at(i);
+    const int col = i % kGridCols;
+    const int row = i / kGridCols;
+    const QRect cell(kGridX0 + col * (kGridCW + kGridGapX),
+                     kGridY0 + row * (kGridCH + kGridGapY), kGridCW, kGridCH);
+
+    if (!t.icon.isNull()) {
+      p.drawPixmap(cell, t.icon.scaled(cell.size(), Qt::IgnoreAspectRatio,
+                                       Qt::SmoothTransformation));
+    } else {
+      p.fillRect(cell, QColor(0x18, 0x1C, 0x2B));
+    }
+
+    p.setPen(i == m_selected ? QColor(0x5C, 0xC8, 0xFF)
+                             : palette().color(QPalette::Mid));
+    p.drawRect(cell.adjusted(0, 0, -1, -1));
+
+    QString code = t.code;
+    const int badgeW = t.badge.isEmpty() ? 0 : fm.horizontalAdvance(t.badge) + 8;
+    while (fm.horizontalAdvance(code) > kGridCW - badgeW - 10 && code.size() > 3)
+      code.chop(1);
+
+    const QRect strip(cell.left() + 2, cell.bottom() - 15, kGridCW - 4, 14);
+    p.fillRect(strip, QColor(0x00, 0x00, 0x00, 170));
+    p.setPen(Qt::white);
+    p.drawText(strip, Qt::AlignLeft | Qt::AlignVCenter, code);
+    if (!t.badge.isEmpty())
+      p.drawText(strip, Qt::AlignRight | Qt::AlignVCenter, t.badge);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// PlaceholderGrid
+// ---------------------------------------------------------------------------
+PlaceholderGrid::PlaceholderGrid(QWidget* parent) : AvatarGrid(parent)
+{
+  setToolTip(QStringLiteral("拖动忍者到左侧游戏槽位即可分配"));
+}
+
+void PlaceholderGrid::setChars(const QList<RosterChar>& chars,
+                               const QVector<QPixmap>& icons)
+{
+  QVector<AvatarTile> tiles;
+  tiles.reserve(chars.size());
+  for (int i = 0; i < chars.size(); ++i) {
+    const RosterChar& c = chars.at(i);
+    AvatarTile t;
+    t.code = c.name();
+    t.icon = icons.value(i);
+    t.charIndex = i;
+    t.costumeIndex = -1;
+    if (c.codes.size() > 1)
+      t.badge = QStringLiteral("×%1").arg(c.codes.size());
+    tiles.append(t);
+  }
+  setTiles(tiles);
+}
+
+QMimeData* PlaceholderGrid::mimeDataFor(int index) const
+{
+  if (index < 0 || index >= m_tiles.size()) return nullptr;
+  QMimeData* md = new QMimeData;
+  md->setText(m_tiles.at(index).code);
+  md->setData(QString::fromUtf8(kRosterCharMime), QByteArray::number(index));
   return md;
 }
 
 // ---------------------------------------------------------------------------
-// PlaceholderCostumeList
+// PlaceholderCostumeGrid
 // ---------------------------------------------------------------------------
-PlaceholderCostumeList::PlaceholderCostumeList(QWidget* parent) : QListWidget(parent)
+PlaceholderCostumeGrid::PlaceholderCostumeGrid(QWidget* parent) : AvatarGrid(parent)
 {
-  setDragEnabled(true);
-  setDragDropMode(QAbstractItemView::DragOnly);
-  setSelectionMode(QAbstractItemView::SingleSelection);
-  setFont(cjkFontRoster(font()));
   setToolTip(QStringLiteral("拖动时装到「时装列表」即可追加"));
 }
 
-QMimeData* PlaceholderCostumeList::mimeData(const QList<QListWidgetItem*>& items) const
+void PlaceholderCostumeGrid::setCostumes(int charIndex,
+                                         const QList<QByteArray>& codes,
+                                         const QVector<QPixmap>& icons)
 {
-  QMimeData* md = QListWidget::mimeData(items);
-  if (!items.isEmpty()) {
-    const int ci = items.first()->data(Qt::UserRole).toInt();
-    const int xi = items.first()->data(Qt::UserRole + 1).toInt();
-    QByteArray ba;
-    ba.setNum(ci);
-    md->setData(QString::fromUtf8(kRosterCostumeMime), ba + QStringLiteral(":").toUtf8() + QByteArray::number(xi));
+  m_charIndex = charIndex;
+  QVector<AvatarTile> tiles;
+  tiles.reserve(codes.size());
+  for (int i = 0; i < codes.size(); ++i) {
+    AvatarTile t;
+    t.code = QString::fromUtf8(codes.at(i));
+    t.icon = icons.value(i);
+    t.charIndex = m_charIndex;
+    t.costumeIndex = i;
+    t.badge = QString::number(i + 1);
+    tiles.append(t);
   }
+  setTiles(tiles);
+}
+
+QMimeData* PlaceholderCostumeGrid::mimeDataFor(int index) const
+{
+  if (index < 0 || index >= m_tiles.size()) return nullptr;
+  const AvatarTile& t = m_tiles.at(index);
+  QMimeData* md = new QMimeData;
+  md->setText(t.code);
+  md->setData(QString::fromUtf8(kRosterCostumeMime),
+              QByteArray::number(t.charIndex) + ":" +
+                  QByteArray::number(t.costumeIndex));
   return md;
 }
 
@@ -129,18 +303,6 @@ void CostumeList::dropEvent(QDropEvent* e)
 }
 
 // ---------------------------------------------------------------------------
-// PlaceholderList
-// ---------------------------------------------------------------------------
-PlaceholderList::PlaceholderList(QWidget* parent) : QListWidget(parent)
-{
-  setDragEnabled(true);
-  setDragDropMode(QAbstractItemView::DragOnly);
-  setSelectionMode(QAbstractItemView::SingleSelection);
-  setFont(cjkFontRoster(font()));
-  setToolTip(QStringLiteral("拖动忍者到左侧游戏槽位即可分配"));
-}
-
-// ---------------------------------------------------------------------------
 // GameSlots
 // ---------------------------------------------------------------------------
 GameSlots::GameSlots(QWidget* parent) : QWidget(parent)
@@ -161,20 +323,20 @@ void GameSlots::setCells(const QVector<Cell>& cells, int page)
 
 QSize GameSlots::sizeHint() const
 {
-  // 固定 3 列 × 8 行 = 24 格，头像填满；格子明显大于上一版。
-  return QSize(300, 12 + 8 * 84);
+  // 固定 3 列 × 8 行 = 24 格，头像填满；与占位头像格完全同尺寸。
+  return QSize(kGridX0 * 2 + kGridCols * kGridCW + (kGridCols - 1) * kGridGapX,
+               kGridY0 + kGridRows * (kGridCH + kGridGapY) - kGridGapY + 26);
 }
 
 bool GameSlots::cellAt(const QPoint& pos, int& slot) const
 {
-  constexpr int x0 = 6, y0 = 6, cw = 92, ch = 78, gapX = 4, gapY = 4;
-  const int col = (pos.x() - x0) / (cw + gapX);
-  const int row = (pos.y() - y0) / (ch + gapY);
-  if (col < 0 || col > 2 || row < 0 || row > 7) return false;
-  const int x = pos.x() - x0 - col * (cw + gapX);
-  const int y = pos.y() - y0 - row * (ch + gapY);
-  if (x < 0 || x > cw || y < 0 || y > ch) return false;
-  slot = row * 3 + col + 1;
+  const int col = (pos.x() - kGridX0) / (kGridCW + kGridGapX);
+  const int row = (pos.y() - kGridY0) / (kGridCH + kGridGapY);
+  if (col < 0 || col >= kGridCols || row < 0 || row >= kGridRows) return false;
+  const int x = pos.x() - kGridX0 - col * (kGridCW + kGridGapX);
+  const int y = pos.y() - kGridY0 - row * (kGridCH + kGridGapY);
+  if (x < 0 || x > kGridCW || y < 0 || y > kGridCH) return false;
+  slot = row * kGridCols + col + 1;
   return slot >= 1 && slot <= 24;  // 24 格全可交互（含空格），不再按非空截断。
 }
 
@@ -221,13 +383,13 @@ void GameSlots::paintEvent(QPaintEvent*)
   p.setRenderHint(QPainter::SmoothPixmapTransform, true);
   p.fillRect(rect(), palette().color(QPalette::Window));
 
-  constexpr int x0 = 6, y0 = 6, cw = 92, ch = 78, gapX = 4, gapY = 4;
   const int last = qMin(m_cells.size() - 1, 24);
 
   for (int slot = 1; slot <= last; ++slot) {
-    const int col = (slot - 1) % 3;
-    const int row = (slot - 1) / 3;
-    const QRect cell(x0 + col * (cw + gapX), y0 + row * (ch + gapY), cw, ch);
+    const int col = (slot - 1) % kGridCols;
+    const int row = (slot - 1) / kGridCols;
+    const QRect cell(kGridX0 + col * (kGridCW + kGridGapX),
+                     kGridY0 + row * (kGridCH + kGridGapY), kGridCW, kGridCH);
     const Cell& c = m_cells.at(slot);
 
     // 头像填满整格（仿官方 Image Stretch=Fill），未占用格用暗底。
@@ -248,9 +410,9 @@ void GameSlots::paintEvent(QPaintEvent*)
     QFontMetrics fm(f);
     if (!c.codes.isEmpty()) {
       QString code = QString::fromUtf8(c.codes.first());
-      while (fm.horizontalAdvance(code) > cw - 34 && code.size() > 3)
+      while (fm.horizontalAdvance(code) > kGridCW - 34 && code.size() > 3)
         code.chop(1);
-      const QRect strip(cell.left() + 2, cell.bottom() - 15, cw - 4, 14);
+      const QRect strip(cell.left() + 2, cell.bottom() - 15, kGridCW - 4, 14);
       p.fillRect(strip, QColor(0x00, 0x00, 0x00, 170));
       p.setPen(Qt::white);
       p.drawText(strip, Qt::AlignLeft | Qt::AlignVCenter, code);
@@ -268,7 +430,7 @@ NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& profile
 {
   setWindowTitle(QStringLiteral("NSC/NS4 角色名单编辑器  [%1]").arg(game));
   setModal(false);
-  resize(1120, 860);
+  resize(1320, 940);
   setFont(cjkFontRoster(font()));
 
   auto* root = new QVBoxLayout(this);
@@ -276,13 +438,12 @@ NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& profile
   auto* columns = new QHBoxLayout();
   m_slots = new GameSlots();
   m_slotCostumes = new CostumeList();
-  m_placeholders = new PlaceholderList();
-  m_placeholderCostumes = new PlaceholderCostumeList();
+  m_placeholders = new PlaceholderGrid();
+  m_placeholderCostumes = new PlaceholderCostumeGrid();
   m_slotCostumes->setFont(cjkFontRoster(font()));
-  m_placeholderCostumes->setFont(cjkFontRoster(font()));
-  m_slotCostumes->setMinimumWidth(190);
-  m_placeholderCostumes->setMinimumWidth(190);
-  m_placeholders->setMinimumWidth(280);
+  m_slotCostumes->setMinimumWidth(220);
+  m_placeholders->setMinimumWidth(300);
+  m_placeholderCostumes->setMinimumWidth(300);
 
   auto addColumn = [&](QWidget* w, const QString& title) {
     auto* box = new QVBoxLayout();
@@ -324,7 +485,7 @@ NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& profile
   connect(m_slots, &GameSlots::slotClicked, this, &NscRosterEditor::onSlotClicked);
   connect(m_slots, &GameSlots::slotCleared, this, &NscRosterEditor::onSlotCleared);
   connect(m_slots, &GameSlots::charDropped, this, &NscRosterEditor::onCharDropped);
-  connect(m_placeholders, &QListWidget::itemClicked,
+  connect(m_placeholders, &PlaceholderGrid::clicked,
           this, &NscRosterEditor::onPlaceholderClicked);
   connect(m_slotCostumes, &CostumeList::charDropped,
           this, &NscRosterEditor::onCharCostumeDropped);
@@ -486,23 +647,11 @@ void NscRosterEditor::rebuildSlots()
 
 void NscRosterEditor::rebuildPlaceholders()
 {
-  m_placeholders->clear();
-  for (int i = 0; i < m_chars.size(); ++i) {
-    const RosterChar& c = m_chars.at(i);
-    QString label = QString::fromUtf8(c.codes.first());
-    if (c.codes.size() > 1) label += QStringLiteral(" ×%1").arg(c.codes.size());
-    if (c.page >= 0 && c.slot > 0)
-      label += QStringLiteral("  [页%1/格%2]").arg(c.page).arg(c.slot);
-    auto* item = new QListWidgetItem(label);
-    item->setData(Qt::UserRole, i);
-    const QPixmap pm = iconForMod(c.modDir);
-    if (!pm.isNull()) {
-      item->setIcon(QIcon(pm.scaled(QSize(48, 48), Qt::KeepAspectRatio,
-                                    Qt::SmoothTransformation)));
-      item->setSizeHint(QSize(item->sizeHint().width(), 52));
-    }
-    m_placeholders->addItem(item);
-  }
+  QVector<QPixmap> icons;
+  icons.reserve(m_chars.size());
+  for (const auto& c : m_chars) icons.append(iconForMod(c.modDir));
+  m_placeholders->setChars(m_chars, icons);
+  m_placeholders->setSelected(m_selectedPlaceholder);
 }
 
 void NscRosterEditor::showSlotCostumes(int slot)
@@ -526,21 +675,15 @@ void NscRosterEditor::showSlotCostumes(int slot)
 
 void NscRosterEditor::showPlaceholderCostumes(int charIndex)
 {
-  m_placeholderCostumes->clear();
-  if (charIndex < 0 || charIndex >= m_chars.size()) return;
-  const RosterChar& c = m_chars.at(charIndex);
-  for (int i = 0; i < c.codes.size(); ++i) {
-    auto* item = new QListWidgetItem(QString::fromUtf8(c.codes.at(i)));
-    item->setData(Qt::UserRole, charIndex);
-    item->setData(Qt::UserRole + 1, i);  // costumeIndex
-    const QPixmap pm = iconFor(c.codes.at(i));
-    if (!pm.isNull()) {
-      item->setIcon(QIcon(pm.scaled(QSize(40, 40), Qt::KeepAspectRatio,
-                                    Qt::SmoothTransformation)));
-      item->setSizeHint(QSize(item->sizeHint().width(), 44));
-    }
-    m_placeholderCostumes->addItem(item);
+  if (charIndex < 0 || charIndex >= m_chars.size()) {
+    m_placeholderCostumes->setCostumes(-1, QList<QByteArray>(), QVector<QPixmap>());
+    return;
   }
+  const RosterChar& c = m_chars.at(charIndex);
+  QVector<QPixmap> icons;
+  icons.reserve(c.codes.size());
+  for (const auto& code : c.codes) icons.append(iconFor(code));
+  m_placeholderCostumes->setCostumes(charIndex, c.codes, icons);
 }
 
 void NscRosterEditor::onPageChanged(int page)
@@ -567,15 +710,10 @@ void NscRosterEditor::onSlotCleared(int slot)
   rebuild();
 }
 
-void NscRosterEditor::onPlaceholderClicked(QListWidgetItem* item)
+void NscRosterEditor::onPlaceholderClicked(int index)
 {
-  if (!item) return;
-  bool ok = false;
-  const int idx = item->data(Qt::UserRole).toInt(&ok);
-  if (ok) {
-    m_selectedPlaceholder = idx;
-    showPlaceholderCostumes(idx);
-  }
+  m_selectedPlaceholder = index;
+  showPlaceholderCostumes(index);
 }
 
 void NscRosterEditor::onCharDropped(int charIndex, int slot)
