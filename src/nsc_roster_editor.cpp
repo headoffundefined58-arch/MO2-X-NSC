@@ -74,7 +74,7 @@ GameSlots::GameSlots(QWidget* parent) : QWidget(parent)
 {
   setAcceptDrops(true);
   setMouseTracking(true);
-  setMinimumSize(250, 560);
+  setMinimumSize(250, 640);
   setFont(cjkFontRoster(font()));
 }
 
@@ -88,24 +88,21 @@ void GameSlots::setCells(const QVector<Cell>& cells, int page)
 
 QSize GameSlots::sizeHint() const
 {
-  int last = qMin(m_cells.size() - 1, 24);
-  while (last > 0 && (last >= m_cells.size() || m_cells.at(last).codes.isEmpty())) --last;
-  return QSize(250, 12 + ((last + 2) / 3) * 90);
+  // 固定 3 列 × 8 行 = 24 格，和原版选人网格一致；空格也要可见可选。
+  return QSize(234, 12 + 8 * 80);
 }
 
 bool GameSlots::cellAt(const QPoint& pos, int& slot) const
 {
-  constexpr int x0 = 6, y0 = 6, cw = 76, ch = 86, gapX = 4, gapY = 4;
+  constexpr int x0 = 6, y0 = 6, cw = 70, ch = 74, gapX = 4, gapY = 4;
   const int col = (pos.x() - x0) / (cw + gapX);
   const int row = (pos.y() - y0) / (ch + gapY);
-  if (col < 0 || col > 2 || row < 0) return false;
+  if (col < 0 || col > 2 || row < 0 || row > 7) return false;
   const int x = pos.x() - x0 - col * (cw + gapX);
   const int y = pos.y() - y0 - row * (ch + gapY);
   if (x < 0 || x > cw || y < 0 || y > ch) return false;
   slot = row * 3 + col + 1;
-  int last = qMin(m_cells.size() - 1, 24);
-  while (last > 0 && (last >= m_cells.size() || m_cells.at(last).codes.isEmpty())) --last;
-  return slot >= 1 && slot <= last;
+  return slot >= 1 && slot <= 24;  // 24 格全可交互（含空格），不再按非空截断。
 }
 
 void GameSlots::mousePressEvent(QMouseEvent* e)
@@ -150,9 +147,8 @@ void GameSlots::paintEvent(QPaintEvent*)
   p.setRenderHint(QPainter::SmoothPixmapTransform, true);
   p.fillRect(rect(), palette().color(QPalette::Window));
 
-  constexpr int x0 = 6, y0 = 6, cw = 76, ch = 86, gapX = 4, gapY = 4;
-  int last = qMin(m_cells.size() - 1, 24);
-  while (last > 0 && (last >= m_cells.size() || m_cells.at(last).codes.isEmpty())) --last;
+  constexpr int x0 = 6, y0 = 6, cw = 70, ch = 74, gapX = 4, gapY = 4;
+  const int last = qMin(m_cells.size() - 1, 24);
 
   for (int slot = 1; slot <= last; ++slot) {
     const int col = (slot - 1) % 3;
@@ -210,7 +206,7 @@ NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& profile
 {
   setWindowTitle(QStringLiteral("NSC/NS4 角色名单编辑器  [%1]").arg(game));
   setModal(false);
-  resize(1010, 760);
+  resize(1010, 820);
   setFont(cjkFontRoster(font()));
 
   auto* root = new QVBoxLayout(this);
@@ -281,10 +277,22 @@ NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& profile
 
 int NscRosterEditor::maxPage() const
 {
-  int mx = m_game.compare(QStringLiteral("NS4"), Qt::CaseInsensitive) == 0 ? 5 : 7;
-  for (const auto& r : m_vanillaRows) mx = qMax(mx, r.page);
-  for (const auto& c : m_chars) mx = qMax(mx, c.page);
-  return qMax(1, mx);
+  // NSC 管理器 IntegerUpDown: Minimum=0, Maximum=65565。允许翻到任意空页，
+  // 才能把 ADD 拖到有空位的页面里（不再锁死在 0..7）。
+  return 65565;
+}
+
+/// 某页第一个真正空闲的格：非原版占用、非任何已分配 ADD。
+/// 对应 NSC 管理器 FreeSlotOnPage：从 1 起找第一个没被占的 slot。
+int NscRosterEditor::firstFreeSlotOnPage(int page) const
+{
+  for (int s = 1; s <= 24; ++s) {
+    if (s >= 23) break;  // 末两格用户已知冲突，跳过
+    if (m_vanilla.contains(qMakePair(page, s))) continue;
+    if (m_slotOwner.contains(page * 25 + s)) continue;
+    return s;
+  }
+  return -1;
 }
 
 QPixmap NscRosterEditor::iconFor(const QByteArray& code) const
@@ -485,6 +493,15 @@ void NscRosterEditor::onPlaceholderClicked(QListWidgetItem* item)
 void NscRosterEditor::onCharDropped(int charIndex, int slot)
 {
   if (charIndex < 0 || charIndex >= m_chars.size() || slot < 1) return;
+
+  // 目标格若是原版角色（含末格 9nns），绝不能覆盖：改落到该页第一个空位。
+  // 对应 NSC 管理器 FreeSlotOnPage——只找空位，不顶替原版。
+  if (m_vanilla.contains(qMakePair(m_currentPage, slot))) {
+    const int free = firstFreeSlotOnPage(m_currentPage);
+    if (free < 0) return;  // 该页无空位，放弃放置
+    slot = free;
+  }
+
   const auto it = m_slotOwner.constFind(m_currentPage * 25 + slot);
   if (it != m_slotOwner.constEnd() && *it != charIndex) {
     RosterChar& old = m_chars[*it];
