@@ -3,6 +3,9 @@
 #include <QApplication>
 #include <QStyle>
 
+#include <memory>
+#include <optional>
+
 #include "nsc_roster_editor.h"
 
 NscRosterPlugin::NscRosterPlugin([[maybe_unused]] QObject* parent)
@@ -110,28 +113,37 @@ QList<MOBase::PluginSetting> NscRosterPlugin::settings() const
   return {};
 }
 
+namespace {
+
+/// 自包含的游戏判定 requirement：不依赖 uibase 的工厂函数（链接器符号）。
+class NscGameRequirement : public MOBase::IPluginRequirement
+{
+public:
+  std::optional<Problem> check(MOBase::IOrganizer* o) const override
+  {
+    const QString msg = QStringLiteral("NSC / NS4 only");
+    if (!o) return Problem(msg);
+    const MOBase::IPluginGame* game = o->managedGame();
+    if (!game) return Problem(msg);
+    const QString name = game->gameName().toUpper();
+    const QString shortName = game->gameShortName().toUpper();
+    const bool isNs4 = name.contains(QStringLiteral("STORM 4")) ||
+                       name.contains(QStringLiteral("STORM4")) ||
+                       shortName == QStringLiteral("NS4");
+    const bool isNsc = name.contains(QStringLiteral("STORM CONNECTIONS")) ||
+                       name.contains(QStringLiteral("NARUTO X BORUTO")) ||
+                       shortName == QStringLiteral("NSC");
+    if (isNs4 || isNsc) return std::nullopt;
+    return Problem(msg);
+  }
+};
+
+}  // namespace
+
 std::vector<std::shared_ptr<const MOBase::IPluginRequirement>>
 NscRosterPlugin::requirements() const
 {
-  // 用 gameShort() 的同一套判断，保证只在 NSC / NS4 实例里出现工具菜单项。
-  auto checker = [](MOBase::IOrganizer* o) -> bool {
-    if (!o) return false;
-    const MOBase::IPluginGame* game = o->managedGame();
-    if (!game) return false;
-    const QString name = game->gameName().toUpper();
-    const QString shortName = game->gameShortName().toUpper();
-    if (name.contains(QStringLiteral("STORM 4")) ||
-        name.contains(QStringLiteral("STORM4")) ||
-        shortName == QStringLiteral("NS4"))
-      return true;
-    if (name.contains(QStringLiteral("STORM CONNECTIONS")) ||
-        name.contains(QStringLiteral("NARUTO X BORUTO")) ||
-        shortName == QStringLiteral("NSC"))
-      return true;
-    return false;
-  };
   std::vector<std::shared_ptr<const MOBase::IPluginRequirement>> out;
-  out.push_back(MOBase::PluginRequirementFactory::basic(
-      checker, QStringLiteral("NSC / NS4 only")));
+  out.push_back(std::make_shared<NscGameRequirement>());
   return out;
 }
