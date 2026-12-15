@@ -177,6 +177,7 @@ private slots:
 
 private:
   void loadChars();
+  void syncFullList(const RosterChar& c);
   void rebuild();
   void rebuildSlots();
   void rebuildPlaceholders();
@@ -195,6 +196,8 @@ private:
   QString m_game;
   QSet<QPair<int, int>> m_vanilla;
   QList<Roster::VanillaRow> m_vanillaRows;
+  /// 工具链基准表整表（等价官方 CharacterFullList）：拖放后整表写回。
+  QList<Roster::VanillaRow> m_fullList;
   QList<RosterChar> m_chars;
   /// 原版忍者加的时装：code base 命中原版角色，不属于「添加忍者」，不占新槽位。
   /// 直接并入对应原版格的服装列表（key = page*25+slot）。

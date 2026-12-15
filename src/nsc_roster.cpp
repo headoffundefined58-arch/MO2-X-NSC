@@ -4,6 +4,7 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 
 namespace {
 
@@ -206,6 +207,15 @@ bool rosterChangeEnabled(const QString& iniPath)
   const QString v = iniGet(lines, QStringLiteral("ModManager"),
                            QStringLiteral("EnableRosterChange"));
   return v.compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0 || v == QStringLiteral("1");
+}
+
+QString modCharacode(const QString& iniPath)
+{
+  QFile f(iniPath);
+  if (!f.open(QIODevice::ReadOnly)) return QString();
+  const QList<QByteArray> lines = f.readAll().split('\n');
+  f.close();
+  return iniGet(lines, QStringLiteral("ModManager"), QStringLiteral("Characode"));
 }
 
 QList<VanillaRow> vanillaRows(const QString& game)
@@ -457,6 +467,131 @@ QList<Entry> listAddEntries(const QString& basePath, const QString& profile,
     }
   }
   return out;
+}
+
+static QString baseTablePath(const QString& basePath, const QString& game)
+{
+  const QString g = game.compare(QStringLiteral("NS4"), Qt::CaseInsensitive) == 0
+                        ? QStringLiteral("NS4") : QStringLiteral("NSC");
+  return basePath + QStringLiteral("/nsc-toolchain/ParamFiles/") + g +
+         QStringLiteral("/characterSelectParam.xfbin");
+}
+
+static QString vanillaTablePath(const QString& basePath, const QString& game)
+{
+  const QString g = game.compare(QStringLiteral("NS4"), Qt::CaseInsensitive) == 0
+                        ? QStringLiteral("NS4") : QStringLiteral("NSC");
+  return basePath + QStringLiteral("/nsc-toolchain/ParamFiles/") + g +
+         QStringLiteral("/characterSelectParam_vanilla.xfbin");
+}
+
+QList<VanillaRow> readBaseTable(const QString& basePath, const QString& game, QString* err)
+{
+  QList<VanillaRow> out;
+  const QString path = baseTablePath(basePath, game);
+  QFile f(path);
+  if (!f.open(QIODevice::ReadOnly)) {
+    if (err) *err = QStringLiteral("cannot open base table: ") + path;
+    return out;
+  }
+  const QByteArray b = f.readAll();
+  f.close();
+  int n = 0;
+  const int sof = locateSof(b, &n);
+  if (sof < 0) {
+    if (err) *err = QStringLiteral("bad base table: ") + path;
+    return out;
+  }
+  const bool ns4 = game.compare(QStringLiteral("NS4"), Qt::CaseInsensitive) == 0;
+  const int rec = ns4 ? 216 : 0x140;
+  const int ent = sof + 0x10;
+  for (int i = 0; i < n; ++i) {
+    const int e = ent + i * rec;
+    if (e + rec > b.size()) break;
+    const QByteArray code = recordCode(b, e);
+    if (code.isEmpty()) continue;
+    VanillaRow row;
+    row.code = code;
+    row.page = int(le32(b, e + 0x08));
+    row.slot = int(le32(b, e + 0x0C));
+    row.costume = int(le32(b, e + 0x10));
+    out.append(row);
+  }
+  return out;
+}
+
+bool writeBaseTable(const QString& basePath, const QString& game,
+                    const QList<VanillaRow>& rows, QString* err)
+{
+  const QString path = baseTablePath(basePath, game);
+  QFile f(path);
+  if (!f.open(QIODevice::ReadOnly)) {
+    if (err) *err = QStringLiteral("cannot open base table: ") + path;
+    return false;
+  }
+  QByteArray b = f.readAll();
+  f.close();
+  int n = 0;
+  const int sof = locateSof(b, &n);
+  if (sof < 0) {
+    if (err) *err = QStringLiteral("bad base table: ") + path;
+    return false;
+  }
+  const bool ns4 = game.compare(QStringLiteral("NS4"), Qt::CaseInsensitive) == 0;
+  const int rec = ns4 ? 216 : 0x140;
+  const int ent = sof + 0x10;
+
+  // 同名 code 按出现顺序依次消费，等价于官方整表 SaveFileAs。
+  QHash<QByteArray, QList<int>> targets;
+  for (int i = 0; i < rows.size(); ++i) targets[rows.at(i).code].append(i);
+  QHash<QByteArray, int> consumed;
+  for (int i = 0; i < n; ++i) {
+    const int e = ent + i * rec;
+    if (e + rec > b.size()) break;
+    const QByteArray code = recordCode(b, e);
+    if (code.isEmpty()) continue;
+    const auto it = targets.constFind(code);
+    if (it == targets.constEnd()) continue;
+    const int idx = consumed.value(code, 0);
+    if (idx >= it.value().size()) continue;
+    consumed.insert(code, idx + 1);
+    const VanillaRow& r = rows.at(it.value().at(idx));
+    for (int off = 0; off < 3; ++off) {
+      const qint32 v = off == 0 ? r.page : (off == 1 ? r.slot : r.costume);
+      const int at = e + 0x08 + off * 4;
+      b[at]     = char(uchar(quint32(v) & 0xff));
+      b[at + 1] = char(uchar((quint32(v) >> 8) & 0xff));
+      b[at + 2] = char(uchar((quint32(v) >> 16) & 0xff));
+      b[at + 3] = char(uchar((quint32(v) >> 24) & 0xff));
+    }
+  }
+  QFile out(path);
+  if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    if (err) *err = QStringLiteral("cannot write base table: ") + path;
+    return false;
+  }
+  out.write(b);
+  out.close();
+  return true;
+}
+
+bool restoreBaseTable(const QString& basePath, const QString& game, QString* err)
+{
+  const QString dst = baseTablePath(basePath, game);
+  const QString src = vanillaTablePath(basePath, game);
+  if (!QFileInfo::exists(src)) {
+    if (err) *err = QStringLiteral("vanilla base table missing: ") + src;
+    return false;
+  }
+  if (QFile::exists(dst) && !QFile::remove(dst)) {
+    if (err) *err = QStringLiteral("cannot remove base table: ") + dst;
+    return false;
+  }
+  if (!QFile::copy(src, dst)) {
+    if (err) *err = QStringLiteral("cannot restore base table: ") + dst;
+    return false;
+  }
+  return true;
 }
 
 QSet<QPair<int, int>> vanillaOccupiedSlots(const QString& basePath, const QString& game)

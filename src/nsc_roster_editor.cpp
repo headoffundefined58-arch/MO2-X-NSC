@@ -643,23 +643,51 @@ void NscRosterEditor::loadChars()
   const QList<Roster::Entry> entries =
       Roster::listAddEntries(m_basePath, m_profile, m_game);
 
-  // 原版角色 base 集合：用于区分「给原版忍者加时装」与「添加新忍者」。
-  QSet<QByteArray> vanillaBases;
-  for (const auto& row : m_vanillaRows) vanillaBases.insert(row.code.left(4));
+  // 基准表整表 = 官方 CharacterFullList：拖放后整表写回，原版槽位也可被移动。
+  QString baseErr;
+  m_fullList = Roster::readBaseTable(m_basePath, m_game, &baseErr);
+  if (m_fullList.isEmpty()) m_fullList = m_vanillaRows;
 
-  // ADD 碎片写死的 Page/Slot 不能当默认安排：只有 ini 显式保存过且不冲突
-  // 才尊重，否则按完整原版表找空槽。
+  // 原版角色 base 集合 + base->原版 (page,slot) 映射。
+  QSet<QByteArray> vanillaBases;
+  QMap<QByteArray, QPair<int, int>> vanillaSlotOf;
+  for (const auto& row : m_vanillaRows) {
+    if (row.page < 0 || row.slot <= 0) continue;
+    const QByteArray base = row.code.left(4);
+    vanillaBases.insert(base);
+    if (!vanillaSlotOf.contains(base)) vanillaSlotOf.insert(base, qMakePair(row.page, row.slot));
+  }
+
+  // ADD 分两类：
+  //  ① 原版时装：注册 ini 的 [ModManager] Characode 命中原版 base →
+ //     并入该原版角色所在格的服装列表，坐标以作者 ini 的 Slot 为准，不占新槽。
+  //  ② ADD 忍者：必须占一个独立忍者槽位（page/slot），与官方 ReplaceSlots 一致。
   QMap<QString, RosterChar> byIni;
   m_vanillaAddons.clear();
   for (const auto& e : entries) {
     if (e.iniPath.isEmpty()) continue;
 
-    // 原版加时装：不占新槽位、不作为占位忍者，直接并入对应原版格服装列表。
-    if (isVanillaAddon(e.code, vanillaBases)) {
-      const int key = e.page * 25 + e.slot;
-      if (!m_vanillaAddons[key].contains(e.code))
-        m_vanillaAddons[key].append(e.code);
-      continue;
+    const QByteArray iniCode = Roster::modCharacode(e.iniPath).trimmed().toUtf8();
+    const bool iniBaseIsVanilla = !iniCode.isEmpty() &&
+        (vanillaBases.contains(iniCode.left(4)) || vanillaBases.contains(iniCode));
+    const bool codeBaseIsVanilla = isVanillaAddon(e.code, vanillaBases);
+
+    if (iniBaseIsVanilla || codeBaseIsVanilla) {
+      // 目标原版角色：优先按 ini Characode，其次按 code 前缀。
+      QByteArray target = iniCode.left(4);
+      if (target.isEmpty()) target = costumeBase(e.code).left(4);
+      auto vit = vanillaSlotOf.constFind(target);
+      if (vit == vanillaSlotOf.constEnd())
+        vit = vanillaSlotOf.constFind(costumeBase(e.code).left(4));
+      if (vit != vanillaSlotOf.constEnd()) {
+        // 作者 ini 的 Slot 优先（时装模组的 Slot 就是目标原版槽）。
+        int slot = vit.value().second;
+        if (e.slot > 0) slot = e.slot;
+        const int key = vit.value().first * 25 + slot;
+        if (!m_vanillaAddons[key].contains(e.code))
+          m_vanillaAddons[key].append(e.code);
+        continue;
+      }
     }
 
     RosterChar& c = byIni[e.iniPath];
@@ -720,7 +748,8 @@ void NscRosterEditor::rebuild()
 void NscRosterEditor::rebuildSlots()
 {
   QVector<GameSlots::Cell> cells(25);
-  for (const auto& row : m_vanillaRows) {
+  // 用工具链工作基准表整表（含被拖放后的原版槽位），等价官方 CharacterFullList。
+  for (const auto& row : m_fullList) {
     if (row.page != m_currentPage || row.slot < 1 || row.slot > 24) continue;
     cells[row.slot].codes.append(row.code);
     cells[row.slot].icons.append(iconFor(row.code));
@@ -812,6 +841,20 @@ void NscRosterEditor::onSlotClicked(int slot)
   showSlotCostumes(slot);
 }
 
+/// 把某角色全部 CSP_code 的坐标同步到基准表整表（等价官方整表 SaveFileAs）。
+void NscRosterEditor::syncFullList(const RosterChar& c)
+{
+  for (const auto& code : c.codes) {
+    for (auto& row : m_fullList) {
+      if (row.code.compare(code, Qt::CaseInsensitive) != 0) continue;
+      row.page = c.page;
+      row.slot = c.slot;
+      // 该 code 在角色内的服装序号：第 0 套是独立忍者槽位（costume=0）。
+      row.costume = c.codes.indexOf(code);
+    }
+  }
+}
+
 void NscRosterEditor::onSlotCleared(int slot)
 {
   const auto it = m_slotOwner.constFind(m_currentPage * 25 + slot);
@@ -819,6 +862,7 @@ void NscRosterEditor::onSlotCleared(int slot)
   RosterChar& c = m_chars[*it];
   c.page = -1;
   c.slot = -1;
+  syncFullList(c);
   rebuild();
 }
 
@@ -849,6 +893,7 @@ void NscRosterEditor::onCharDropped(int charIndex, int slot)
   RosterChar& c = m_chars[charIndex];
   c.page = m_currentPage;
   c.slot = slot;
+  syncFullList(c);
   m_selectedPlaceholder = charIndex;
   rebuild();
 }
@@ -862,6 +907,7 @@ void NscRosterEditor::onCharCostumeDropped(int charIndex)
   // 整组忍者直接落到当前选中格（整组 codes 共占一格，成为该格的时装）。
   src.page = m_currentPage;
   src.slot = m_selectedSlot;
+  syncFullList(src);
   m_selectedPlaceholder = charIndex;
   rebuild();
 }
@@ -880,6 +926,7 @@ void NscRosterEditor::onCostumeDropped(int charIndex, int costumeIndex)
   append.page = m_currentPage;
   append.slot = m_selectedSlot;
   m_chars.append(append);
+  syncFullList(append);
   m_selectedPlaceholder = charIndex;
   rebuild();
 }
@@ -914,6 +961,11 @@ void NscRosterEditor::save()
     QString err;
     if (!Roster::writeAssignments(it.key(), it.value(), m_game, &err)) errs.append(err);
   }
+  // 官方 SaveRoster 最后一步：整表写回工具链工作基准表。
+  {
+    QString err;
+    if (!Roster::writeBaseTable(m_basePath, m_game, m_fullList, &err)) errs.append(err);
+  }
   if (!errs.isEmpty()) {
     QMessageBox::warning(this, QStringLiteral("保存失败"), errs.join(QLatin1Char('\n')));
     return;
@@ -928,9 +980,14 @@ void NscRosterEditor::restoreRoster()
       QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
   if (ans != QMessageBox::Yes) return;
 
+  // 官方 RestoreRoster 第一步：用 vanilla.xfbin 覆盖工作基准表。
+  QStringList errs;
+  {
+    QString err;
+    if (!Roster::restoreBaseTable(m_basePath, m_game, &err)) errs.append(err);
+  }
   QSet<QString> inis;
   for (const auto& c : m_chars) if (!c.iniPath.isEmpty()) inis.insert(c.iniPath);
-  QStringList errs;
   for (const QString& ini : inis) {
     QString err;
     if (!Roster::clearAssignments(ini, &err)) errs.append(err);

@@ -49,6 +49,9 @@ QMap<QByteArray, Assign> readAssignments(const QString& modDir, const QString& g
 /// 该 ini 是否启用了显式 roster 分配。
 bool rosterChangeEnabled(const QString& iniPath);
 
+/// 读注册 ini [ModManager] Characode（时装模组必填，指向被加时装的原版角色）。
+QString modCharacode(const QString& iniPath);
+
 /// 把显式分配写回一个 ini：设 [ModManager] EnableRosterChange=true，
 /// 并对每个 code 写 [code] Page/Slot/Costume。
 /// 按 game 选主字段：NSC 写 Page/Slot，NS4 写 Page_NS4/Slot_NS4；
@@ -74,6 +77,19 @@ QStringList configDirsOf(const QString& modDir);
 /// 反推 cfgDir 的注册 ini，读该角色（costume 0 的第一条 CSP_code）的显式 Page/Slot。
 /// 只有 EnableRosterChange=true 且 Page>=0、Slot>0 才算有效。找到返回 true。
 bool explicitSlotForFrag(const QString& frag, int& page, int& slot);
+
+/// 读工具链工作基准表 ParamFiles/<game>/characterSelectParam.xfbin 的全部记录。
+/// 与官方 SaveRoster 的 CharacterFullList 同源：编辑器把整表读进来，拖放后整表写回。
+QList<VanillaRow> readBaseTable(const QString& basePath, const QString& game, QString* err = nullptr);
+
+/// 把整表写回工具链工作基准表（只改每条记录的 page/slot/costume 三个 int，
+/// 保持 XFBIN 其余字节与节点长度不变，等价于官方 SaveFileAs）。
+bool writeBaseTable(const QString& basePath, const QString& game,
+                    const QList<VanillaRow>& rows, QString* err = nullptr);
+
+/// 还原工具链工作基准表：从 ParamFiles/<game>/characterSelectParam_vanilla.xfbin
+/// 复制回 characterSelectParam.xfbin（官方 RestoreRoster 第一步）。
+bool restoreBaseTable(const QString& basePath, const QString& game, QString* err = nullptr);
 
 /// 返回原版已占用的所有 (page,costume0 slot)：工具链表 + 内嵌的完整 NSC 表。
 /// 工具链 NSC 表缺 9nns00(P7/S12)，只靠它会把 ADD 分到原版角色头上。
