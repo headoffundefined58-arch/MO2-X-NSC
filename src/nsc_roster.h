@@ -60,6 +60,10 @@ bool writeAssignments(const QString& iniPath,
                       const QList<QPair<QByteArray, Assign>>& items,
                       const QString& game, QString* err);
 
+/// 原版忍者加时装（model_config.ini）的坐标写回：官方 SaveRoster 对时装写
+/// [ModManager] 段 Page/Slot/Costume + EnableRosterChange=true（不是 [code] 段）。
+bool writeCostumeAssignment(const QString& iniPath, const Assign& a, QString* err);
+
 /// 清除一个 ini 的显式分配（EnableRosterChange=false + 删除 [code] 段）。
 bool clearAssignments(const QString& iniPath, QString* err);
 
