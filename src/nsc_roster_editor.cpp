@@ -713,32 +713,16 @@ void NscRosterEditor::loadChars()
   for (const QString& key : keys) {
     RosterChar& c = byIni[key];
     expandCostumeCodes(c);
-    bool hasExplicit = false;
-    const QMap<QByteArray, Roster::Assign> assigns =
-        Roster::readAssignments(c.modDir, m_game);
-    for (const QByteArray& code : c.codes) {
-      const auto it = assigns.constFind(code.toLower());
-      if (it != assigns.constEnd() && it->page >= 0 && it->slot > 0) {
-        hasExplicit = true;
-        break;
-      }
-    }
-    const QPair<int, int> cur(c.page, c.slot);
-    const bool conflicts = m_vanilla.contains(cur) || used.contains(cur) || c.slot >= 23;
-    if (hasExplicit && c.page >= 0 && c.slot > 0 && !conflicts) {
-      used.insert(cur);
+    // 编辑器不自动改坐标：mod 作者配好的 Page/Slot 原样保留。
+    // 原版格（含 9nns 的 P7/S12）不是"冲突"，而是 ADD 忍者要替代的目标槽位。
+    // 有显式坐标（来自 ini 或 CSP 碎片）就直接用，不再 findFreeSlot 挪到空位。
+    if (c.page >= 0 && c.slot > 0) {
+      used.insert(qMakePair(c.page, c.slot));
       continue;
     }
-    int p = -1, s = -1;
-    if (Roster::findFreeSlot(m_vanilla, used, 8, 22, p, s) ||
-        Roster::findFreeSlot(m_vanilla, used, 8, 24, p, s)) {
-      c.page = p;
-      c.slot = s;
-      used.insert(qMakePair(p, s));
-    } else {
-      c.page = -1;
-      c.slot = -1;
-    }
+    // 完全无坐标：保持 -1，交给编译器决定，编辑器不自作主张分配。
+    c.page = -1;
+    c.slot = -1;
   }
   for (auto it = byIni.constBegin(); it != byIni.constEnd(); ++it)
     m_chars.append(it.value());
@@ -942,11 +926,10 @@ void NscRosterEditor::save()
 {
   QStringList errs;
   QMap<QString, QList<QPair<QByteArray, Roster::Assign>>> byIni;
-  QSet<QString> clearInis;
   for (const auto& c : m_chars) {
     if (c.iniPath.isEmpty()) continue;
     if (c.page < 0 || c.slot <= 0) {
-      clearInis.insert(c.iniPath);
+      // 无坐标的 ADD 忍者：不写、也不清除，保留 mod 原有配置给编译器决定。
       continue;
     }
     QList<QPair<QByteArray, Roster::Assign>> items;
@@ -958,11 +941,6 @@ void NscRosterEditor::save()
       items.append(qMakePair(c.codes.at(i), a));
     }
     byIni[c.iniPath].append(items);
-  }
-  for (const QString& ini : clearInis) {
-    if (byIni.contains(ini)) continue;
-    QString err;
-    if (!Roster::clearAssignments(ini, &err)) errs.append(err);
   }
   for (auto it = byIni.constBegin(); it != byIni.constEnd(); ++it) {
     QString err;
