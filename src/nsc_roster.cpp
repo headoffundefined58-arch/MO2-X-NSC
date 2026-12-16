@@ -1,5 +1,6 @@
 #include "nsc_roster.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -461,6 +462,33 @@ QList<Entry> listAddEntries(const QString& basePath, const QString& profile,
       }
       if (iniPath.isEmpty()) continue;
 
+      // 头像：画廊会把 mod_config.ini / mod_icon.png 移入
+      // plugins/nsc_gallery_cache/<模组根名>/。cacheKey 用的是模组根名，
+      // 不是当前 cfgDir（如 3ssk_01）；从 enabledMods 的 name 直接取。
+      QString modIcon;
+      {
+        QDir dir = QFileInfo(iniPath).absoluteDir();
+        for (int up = 0; up < 6 && modIcon.isEmpty(); ++up) {
+          const QString cand = dir.absoluteFilePath(QStringLiteral("mod_icon.png"));
+          if (QFileInfo::exists(cand)) { modIcon = cand; break; }
+          if (!dir.cdUp()) break;
+        }
+        if (modIcon.isEmpty()) {
+          QString key = name;  // 模组根目录名，与画廊 cacheKey 一致
+          for (const QChar c : {QChar('/'), QChar('\\'), QChar(':'), QChar('*'),
+                                QChar('?'), QChar('"'), QChar('<'), QChar('>'),
+                                QChar('|')}) {
+            key.replace(c, QLatin1Char('_'));
+          }
+          key = key.trimmed();
+          if (key.isEmpty()) key = QStringLiteral("mod");
+          const QString cand = QCoreApplication::applicationDirPath() +
+              QStringLiteral("/plugins/nsc_gallery_cache/") + key +
+              QStringLiteral("/mod_icon.png");
+          if (QFileInfo::exists(cand)) modIcon = cand;
+        }
+      }
+
       QFile file(csp);
       if (!file.open(QIODevice::ReadOnly)) continue;
       const QByteArray b = file.readAll();
@@ -481,6 +509,7 @@ QList<Entry> listAddEntries(const QString& basePath, const QString& profile,
         row.code = code;
         row.modDir = modDir;
         row.iniPath = iniPath;
+        row.modIcon = modIcon;
         row.page = int(le32(b, e + PAGE_OFF));
         row.slot = int(le32(b, e + SLOT_OFF));
         row.costume = int(le32(b, e + COSTUME_OFF));

@@ -359,7 +359,7 @@ QStringList applyMetadata(const QString& modDir)
 }
 
 // ---------------------------------------------------------------------------
-// 画廊缓存：安装时把「介绍 + 展示图片」复制进 plugins/nsc_gallery_cache/<模组名>/。
+// 画廊缓存：安装时把「介绍 + 展示图片」移入 plugins/nsc_gallery_cache/<模组名>/。
 // 展示图片包括 *.png / *.jpg / *.jpeg，保持原名；不生成 thumbnail.png。
 // 只处理展示资产，不碰任何游戏数据目录，也不碰 nsc_mod.json。
 // ---------------------------------------------------------------------------
@@ -382,8 +382,9 @@ static QString cacheKey(const QString& modName)
   return out.isEmpty() ? QStringLiteral("mod") : out;
 }
 
-/// 复制校验到 cache；源文件必须保留。
-/// mod_config.ini 是 NSC 编译识别 CHAR/COSTUME 的依据，移走会让 ADD 漏编并闪退。
+/// 真·移入 cache：检测到的 mod_config.ini / mod_icon.png 等展示资产
+/// 从模组目录移动到 cache，源目录不再保留（用户明确要求"移入"而非复制）。
+/// 同盘 rename；跨盘 copy 后删除源。目标已存在时先覆盖。
 static bool moveIntoCache(const QString& src, const QString& dst)
 {
   const QFileInfo si(src);
@@ -393,12 +394,14 @@ static bool moveIntoCache(const QString& src, const QString& dst)
   if (src == dst) {
     return true;
   }
-  if (!QFileInfo::exists(dst) || QFileInfo(dst).size() != si.size()) {
-    QFile::remove(dst);
-    if (!QFile::copy(src, dst)) {
-      return false;
-    }
+  QFile::remove(dst);
+  if (QFile::rename(src, dst)) {
+    return QFileInfo::exists(dst);
   }
+  if (!QFile::copy(src, dst)) {
+    return false;
+  }
+  QFile::remove(src);
   const QFileInfo di(dst);
   return di.exists() && di.isFile() && di.size() == si.size() && di.size() > 0;
 }
@@ -452,12 +455,12 @@ QStringList harvestGalleryAssets(const QString& modDir)
     }
   }
 
-  // 展示图片：*.png / *.jpg / *.jpeg，全部按原名复制进 cache。
+  // 展示图片：*.png / *.jpg / *.jpeg，全部按原名移入 cache。
   // 不生成/复制 thumbnail.png；不碰 nsc_mod.json。
   for (const QString& imgSrc : shallowGalleryImages(modDir)) {
     const QString name = QFileInfo(imgSrc).fileName();
     if (moveIntoCache(imgSrc, cacheDir + QLatin1Char('/') + name)) {
-      actions.append(QStringLiteral("gallery: copied ") + name);
+      actions.append(QStringLiteral("gallery: moved ") + name);
     }
   }
   return actions;

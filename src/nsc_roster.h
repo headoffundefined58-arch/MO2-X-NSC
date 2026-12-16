@@ -19,6 +19,7 @@ struct Entry {
   int costume = 0;
   QString modDir;       ///< ADD 记录所属模组根目录；原版为空
   QString iniPath;      ///< 显式分配写回的 ini；原版为空
+  QString modIcon;      ///< mod_config.ini 同级的 mod_icon.png（原版编辑器头像来源）
   bool isAdd() const { return !modDir.isEmpty(); }
 };
 

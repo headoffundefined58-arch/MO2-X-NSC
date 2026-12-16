@@ -58,9 +58,18 @@ QString sanitizeKey(const QString& s)
   return out.isEmpty() ? QStringLiteral("mod") : out;
 }
 
-/// 把模组的介绍/展示图片复制进 cache（源文件保留，与 nsc_meta 一致）。
-/// mod_config.ini 必须留在模组目录，否则 NSC 重新编译会漏掉 ADD 并闪退。
-/// 展示图片包括 *.png / *.jpg / *.jpeg，原名不改。
+/// 单个文件"移入" cache：源存在则移动到目标，源不再保留。
+/// 同盘 rename；跨盘先 copy 再 remove。目标已存在时先覆盖。
+static void moveIntoCache(const QString& src, const QString& dst)
+{
+  if (!QFileInfo::exists(src)) return;
+  if (QFileInfo::exists(dst)) QFile::remove(dst);
+  if (QFile::rename(src, dst)) return;
+  if (QFile::copy(src, dst)) QFile::remove(src);
+}
+
+/// 自动检测 mod_config.ini / mod_icon.png，有就移动进 cache（源删除）。
+/// 其余展示图片（*.png / *.jpg / *.jpeg）按原名复制进 cache。
 /// 不生成/复制 thumbnail.png（用户明确不要）；不碰 nsc_mod.json（加载判据）。
 /// 返回 cache 目录。
 QString harvestMod(const QString& modDir, const QString& cacheRoot)
@@ -69,14 +78,15 @@ QString harvestMod(const QString& modDir, const QString& cacheRoot)
       cacheRoot + QLatin1Char('/') + sanitizeKey(QFileInfo(modDir).fileName());
   QDir().mkpath(cacheDir);
 
-  // 1) mod_config.ini（介绍）：复制进 cache，源文件必须保留（编译判据）。
-  const QString cfg = modDir + QStringLiteral("/mod_config.ini");
-  const QString cfgDst = cacheDir + QStringLiteral("/mod_config.ini");
-  if (QFileInfo::exists(cfg) && !QFileInfo::exists(cfgDst)) {
-    QFile::copy(cfg, cfgDst);
-  }
+  // 1) mod_config.ini：检测到就移动进 cache，源不保留。
+  moveIntoCache(modDir + QStringLiteral("/mod_config.ini"),
+                cacheDir + QStringLiteral("/mod_config.ini"));
 
-  // 2) 展示图片：*.png / *.jpg / *.jpeg，全部按原名复制进 cache。
+  // 2) mod_icon.png：检测到就移动进 cache，源不保留。
+  moveIntoCache(modDir + QStringLiteral("/mod_icon.png"),
+                cacheDir + QStringLiteral("/mod_icon.png"));
+
+  // 3) 其余展示图片：*.png / *.jpg / *.jpeg，全部按原名复制进 cache。
   // 不生成/复制 thumbnail.png；不碰 nsc_mod.json。
   for (const QString& src : nsc::shallowGalleryImages(modDir)) {
     const QString dst = cacheDir + QLatin1Char('/') + QFileInfo(src).fileName();

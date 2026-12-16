@@ -566,12 +566,16 @@ QList<int> NscRosterEditor::gameRowIndices(int page) const
 QList<int> NscRosterEditor::placeholderIndices() const
 {
   QList<int> out;
-  QSet<QByteArray> seenSlot;
+  // 原版按整条记录去重：同一 code 可能在不同 slot 各占一个占位角色，
+  // 只按 code 去重会把它们错误折叠成一个。
+  QSet<QByteArray> seen;
   for (int i = 0; i < m_fullList.size(); ++i) {
     const auto& r = m_fullList.at(i);
-    if (r.page < 0 && r.costume == 0 && r.slot >= 1 && !seenSlot.contains(r.code)) {
+    if (r.page < 0 && r.costume == 0 && r.slot >= 1) {
+      const QByteArray key = r.code.toLower() + ':' + QByteArray::number(r.slot);
+      if (seen.contains(key)) continue;
+      seen.insert(key);
       out.append(i);
-      seenSlot.insert(r.code);
     }
   }
   return out;
@@ -748,8 +752,12 @@ void NscRosterEditor::loadFullList()
     if (meta.modDir.isEmpty()) {
       meta.modDir = e.modDir;
       meta.iniPath = e.iniPath;
-      // 真实头像来自模组 charicon XFBIN（不是 mod_icon.png）。
-      if (m_iconSource && !e.modDir.isEmpty()) {
+      // 头像优先级：画廊 cache 的 mod_icon.png（用户指定来源）→ 模组 charicon 兜底。
+      if (!e.modIcon.isEmpty()) {
+        QPixmap pm(e.modIcon);
+        if (!pm.isNull()) meta.icon = pm;
+      }
+      if (meta.icon.isNull() && m_iconSource && !e.modDir.isEmpty()) {
         const QByteArray png = m_iconSource->iconPng(e.modDir, e.code);
         if (!png.isEmpty()) meta.icon.loadFromData(png, "PNG");
       }
@@ -757,9 +765,17 @@ void NscRosterEditor::loadFullList()
     if (known.contains(key)) continue;  // 已在基准表：保留其现有坐标
     RosterEntry ne;
     ne.code = e.code;
-    ne.page = -1;
-    ne.slot = freeSlotOnPage(-1) + m_meta.size();  // 占位区依次排开
-    ne.costume = e.costume;
+    // 作者在 character_config.ini / model_config.ini 写好的 Page/Slot/Costume
+    // 是权威；只有完全没写分配时才落到占位区，绝不自作主张重新分配。
+    if (e.page >= 0 && e.slot >= 1) {
+      ne.page = e.page;
+      ne.slot = e.slot;
+      ne.costume = e.costume >= 0 ? e.costume : 0;
+    } else {
+      ne.page = -1;
+      ne.slot = freeSlotOnPage(-1) + m_meta.size();
+      ne.costume = e.costume >= 0 ? e.costume : 0;
+    }
     m_fullList.append(ne);
     known.insert(key);
   }
@@ -1007,11 +1023,14 @@ void NscRosterEditor::save()
     if (!Roster::writeAssignments(it.key(), it.value(), m_game, &err)) errs.append(err);
   }
 
-  // 整表写回基准表。
+  // 整表写回基准表：只写已分配到真实页(page>=0)的记录。
+  // 占位区(page=-1)是编辑器临时区，绝不能写回——P7 曾被占位记录污染成空位。
   {
     QList<Roster::VanillaRow> out;
-    for (const auto& r : m_fullList)
+    for (const auto& r : m_fullList) {
+      if (r.page < 0 || r.slot < 1) continue;
       out.append(Roster::VanillaRow{r.code, r.page, r.slot, r.costume});
+    }
     QString err;
     if (!Roster::writeBaseTable(m_basePath, m_game, out, &err)) errs.append(err);
   }

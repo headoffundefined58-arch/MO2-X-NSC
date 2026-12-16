@@ -40,8 +40,8 @@ QString galleryCacheRoot();
 /// 返回完整路径，按目录顺序排序；只收集展示图，不碰游戏数据目录。
 QStringList shallowGalleryImages(const QString& modDir);
 
-/// 把模组的展示资产（介绍 ini/json + *.png/*.jpg/*.jpeg）复制进画廊缓存目录。
-/// 安装时调用，幂等。图片保持原名，只复制不改名、不生成 thumbnail.png。
+/// 把模组的展示资产（介绍 ini/json + *.png/*.jpg/*.jpeg）移入画廊缓存目录。
+/// 安装时调用，幂等。图片保持原名，移动不改名、不生成 thumbnail.png。
 /// 从不处理 nsc_mod.json（加载判据）。cache 目录名与模组目录名同步（sanitize 后）。
 /// 返回人类可读动作描述。
 QStringList harvestGalleryAssets(const QString& modDir);
