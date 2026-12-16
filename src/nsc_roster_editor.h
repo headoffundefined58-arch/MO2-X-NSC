@@ -201,7 +201,13 @@ private:
   QList<RosterChar> m_chars;
   /// 原版忍者加的时装：code base 命中原版角色，不属于「添加忍者」，不占新槽位。
   /// 直接并入对应原版格的服装列表（key = page*25+slot）。
-  QMap<int, QList<QByteArray>> m_vanillaAddons;
+  /// 并入原版格的原版时装：key=page*25+slot，值为 (iniPath, code列表)。
+  /// save() 需把坐标写回对应 model_config.ini 的 [ModManager] 段（官方做法）。
+  struct VanillaAddonGroup {
+    QString iniPath;
+    QList<QByteArray> codes;
+  };
+  QMap<int, VanillaAddonGroup> m_vanillaAddons;
   QMap<int, int> m_slotOwner;  ///< page*25+slot -> RosterChar 索引
 
   GameSlots* m_slots = nullptr;
