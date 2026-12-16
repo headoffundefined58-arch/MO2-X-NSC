@@ -628,15 +628,15 @@ QPixmap NscRosterEditor::iconForMod(const QString& modDir, const QByteArray& cod
   if (cached != m_modIconCache.constEnd()) return cached.value();
 
   QPixmap pm;
-  if (!modDir.isEmpty()) {
-    // 官方主来源：mod 根目录 mod_icon.png。
-    const QString iconPath = modDir + QStringLiteral("/mod_icon.png");
-    if (QFileInfo::exists(iconPath)) pm.load(iconPath);
-  }
-  // 回退：模组资产 charicon XFBIN（xorshift128 解密 + 内嵌 PNG）。
-  if (pm.isNull() && !modDir.isEmpty() && m_iconSource) {
+  // 主来源：模组资产 charicon XFBIN（xorshift128 解密 + 内嵌 PNG）——真实角色头像。
+  // mod_icon.png 是 NSC 管理器/nsc_gallery 展示模组信息用的，不是角色头像，仅兜底。
+  if (!modDir.isEmpty() && m_iconSource) {
     const QByteArray png = m_iconSource->iconPng(modDir, code);
     if (!png.isEmpty()) pm.loadFromData(png, "PNG");
+  }
+  if (pm.isNull() && !modDir.isEmpty()) {
+    const QString iconPath = modDir + QStringLiteral("/mod_icon.png");
+    if (QFileInfo::exists(iconPath)) pm.load(iconPath);
   }
   if (pm.isNull()) pm = QPixmap(QString::fromUtf8(kTemplateIcon));
   m_modIconCache.insert(key, pm);
