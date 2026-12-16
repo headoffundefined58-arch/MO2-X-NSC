@@ -146,7 +146,42 @@ QByteArray IconSource::iconPng(const QString& modDir, const QByteArray& code)
 
   QByteArray result;
 
-  // 1) 找 player_icon.xfbin -> cost -> icon_id
+  // 0) 直连：ADD mod 普遍把角色头像命名为 <base>_charicon_s.xfbin（base = code
+  // 去掉 costume 两位数字 / _000001 后缀），不依赖 player_icon.xfbin。
+  // 例：8tnr_charicon_s.xfbin、kus1_charicon_s.xfbin、3ssk_s3_charicon_s.xfbin。
+  // 这正是 NSC 编辑器在「未编译」时就能显示 ADD 图标的来源。
+  QStringList bases;
+  QString codeStr = QString::fromUtf8(code);
+  bases.append(codeStr);
+  // 去 _000001... 后缀
+  const int us = codeStr.indexOf(QStringLiteral("_0000"));
+  if (us > 0) bases.append(codeStr.left(us));
+  // 去末两位 costume 数字（kush02 -> kush；8tnr_lx00 -> 8tnr_lx）
+  if (codeStr.size() > 2) {
+    bool ok = false;
+    codeStr.right(2).toInt(&ok);
+    if (ok) bases.append(codeStr.left(codeStr.size() - 2));
+  }
+  // 前 4 位 characode base（8tnr_lx00 -> 8tnr；与 <base>_charicon_s.xfbin 对应）
+  if (codeStr.size() >= 4) bases.append(codeStr.left(4));
+  for (const QString& b : bases) {
+    if (b.isEmpty()) continue;
+    QDirIterator itD(modDir, QStringList{QStringLiteral("*.xfbin")},
+                     QDir::Files, QDirIterator::Subdirectories);
+    while (itD.hasNext()) {
+      const QString p = itD.next();
+      const QString fn = QFileInfo(p).fileName();
+      const bool isS = fn.compare(b + QStringLiteral("_charicon_s.xfbin"), Qt::CaseInsensitive) == 0;
+      const bool isP = fn.compare(QStringLiteral("p_") + b + QStringLiteral(".xfbin"), Qt::CaseInsensitive) == 0;
+      if (!isS && !isP) continue;
+      const QByteArray dec = decodeXfbin(readFile(p));
+      const QByteArray png = firstPng(dec);
+      if (!png.isEmpty()) { result = png; break; }
+    }
+    if (!result.isEmpty()) break;
+  }
+
+  // 1) 回退：找 player_icon.xfbin -> cost -> icon_id
   QString playerIconPath;
   QDirIterator itPI(modDir, QStringList{QStringLiteral("player_icon.xfbin")},
                     QDir::Files, QDirIterator::Subdirectories);
