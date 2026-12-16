@@ -617,8 +617,10 @@ QPixmap NscRosterEditor::iconFor(const QByteArray& code) const
   return QPixmap(QString::fromUtf8(kTemplateIcon));
 }
 
-/// ADD 头像：从模组资产 charicon XFBIN 提取的真实角色图标（xorshift128 解密 +
-/// 内嵌 PNG）。mod_icon.png 是 NSC 管理器展示模组信息的图，不是角色头像，不再使用。
+/// ADD 头像：与官方 NSC 管理器一致——优先用 mod 根目录的 mod_icon.png。
+/// 官方 LoadModList: IconPath = <mod_config.ini 所在目录>\mod_icon.png，
+/// 再赋给 rosterEntry.CharacterIconPath 显示在格子/占位区。
+/// mod_icon.png 是作者做的角色方头像（已实测），XFBIN 解密只作为无图时的回退。
 QPixmap NscRosterEditor::iconForMod(const QString& modDir, const QByteArray& code) const
 {
   const QString key = modDir + QLatin1Char('|') + QString::fromUtf8(code);
@@ -626,11 +628,15 @@ QPixmap NscRosterEditor::iconForMod(const QString& modDir, const QByteArray& cod
   if (cached != m_modIconCache.constEnd()) return cached.value();
 
   QPixmap pm;
-  if (!modDir.isEmpty() && m_iconSource) {
+  if (!modDir.isEmpty()) {
+    // 官方主来源：mod 根目录 mod_icon.png。
+    const QString iconPath = modDir + QStringLiteral("/mod_icon.png");
+    if (QFileInfo::exists(iconPath)) pm.load(iconPath);
+  }
+  // 回退：模组资产 charicon XFBIN（xorshift128 解密 + 内嵌 PNG）。
+  if (pm.isNull() && !modDir.isEmpty() && m_iconSource) {
     const QByteArray png = m_iconSource->iconPng(modDir, code);
-    if (!png.isEmpty()) {
-      pm.loadFromData(png, "PNG");
-    }
+    if (!png.isEmpty()) pm.loadFromData(png, "PNG");
   }
   if (pm.isNull()) pm = QPixmap(QString::fromUtf8(kTemplateIcon));
   m_modIconCache.insert(key, pm);
@@ -684,8 +690,9 @@ void NscRosterEditor::loadChars()
         int slot = vit.value().second;
         if (e.slot > 0) slot = e.slot;
         const int key = vit.value().first * 25 + slot;
-        if (!m_vanillaAddons[key].contains(e.code))
-          m_vanillaAddons[key].append(e.code);
+        VanillaAddonGroup& grp = m_vanillaAddons[key];
+        if (grp.iniPath.isEmpty()) grp.iniPath = e.iniPath;
+        if (!grp.codes.contains(e.code)) grp.codes.append(e.code);
         continue;
       }
     }
@@ -760,7 +767,7 @@ void NscRosterEditor::rebuildSlots()
     if (key / 25 != m_currentPage) continue;
     const int slot = key % 25;
     if (slot < 1 || slot > 24) continue;
-    for (const auto& code : it.value()) {
+    for (const auto& code : it.value().codes) {
       if (cells[slot].codes.contains(code)) continue;
       cells[slot].codes.append(code);
       cells[slot].icons.append(iconFor(code));
@@ -960,6 +967,20 @@ void NscRosterEditor::save()
   for (auto it = byIni.constBegin(); it != byIni.constEnd(); ++it) {
     QString err;
     if (!Roster::writeAssignments(it.key(), it.value(), m_game, &err)) errs.append(err);
+  }
+  // 原版时装并入原版格后：把目标 (page,slot,costume) 写回 model_config.ini 的
+  // [ModManager] 段——官方 SaveRoster 正是这样写时装坐标，编译器据此加载。
+  for (auto it = m_vanillaAddons.constBegin(); it != m_vanillaAddons.constEnd(); ++it) {
+    const VanillaAddonGroup& grp = it.value();
+    if (grp.iniPath.isEmpty()) continue;
+    const int page = it.key() / 25;
+    const int slot = it.key() % 25;
+    Roster::Assign a;
+    a.page = page;
+    a.slot = slot;
+    a.costume = 0;
+    QString err;
+    if (!Roster::writeCostumeAssignment(grp.iniPath, a, &err)) errs.append(err);
   }
   // 官方 SaveRoster 最后一步：整表写回工具链工作基准表。
   {
