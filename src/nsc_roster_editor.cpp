@@ -546,8 +546,7 @@ NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& profile
   connect(restoreBtn, &QPushButton::clicked, this, &NscRosterEditor::restoreRoster);
   connect(saveBtn, &QPushButton::clicked, this, &NscRosterEditor::save);
 
-  // 拖动占位时装也允许作为来源（其 drop 落到 CostumeList 或 GameSlots）。
-  // PlaceholderCostumeGrid 本身不作为 drop 目标处理跨列移动，简化为点选。
+  m_iconSource = new IconSource::IconSource(m_basePath + QStringLiteral("/mods"));
 
   loadFullList();
   rebuild();
@@ -749,6 +748,11 @@ void NscRosterEditor::loadFullList()
     if (meta.modDir.isEmpty()) {
       meta.modDir = e.modDir;
       meta.iniPath = e.iniPath;
+      // 真实头像来自模组 charicon XFBIN（不是 mod_icon.png）。
+      if (m_iconSource && !e.modDir.isEmpty()) {
+        const QByteArray png = m_iconSource->iconPng(e.modDir, e.code);
+        if (!png.isEmpty()) meta.icon.loadFromData(png, "PNG");
+      }
     }
     if (known.contains(key)) continue;  // 已在基准表：保留其现有坐标
     RosterEntry ne;
@@ -785,15 +789,11 @@ QPixmap NscRosterEditor::iconFor(const RosterEntry& e) const
 
 QPixmap NscRosterEditor::iconForMod(const RosterEntry& e) const
 {
-  static QMap<QString, QPixmap> cache;
-  const QString key = QString::fromUtf8(e.code).toLower();
-  if (cache.contains(key)) return cache.value(key);
-  QPixmap pm;
+  const QByteArray key = e.code.toLower();
+  QPixmap pm = iconFor(e);
   const auto it = m_meta.constFind(key);
-  if (it != m_meta.constEnd() && !it.value().modDir.isEmpty())
-    pm = iconFor(e);  // 头像由资源提取器按 code 取（内嵌图标优先）
-  if (pm.isNull()) pm = iconFor(e);
-  cache.insert(key, pm);
+  if (it != m_meta.constEnd() && !it.value().icon.isNull())
+    pm = it.value().icon;  // 模组真实头像（charicon XFBIN 提取）
   return pm;
 }
 
@@ -818,10 +818,10 @@ void NscRosterEditor::rebuildSlots()
     const RosterEntry& body = m_fullList.at(idx);
     GameSlots::Cell& cell = cells[body.slot];
     cell.items.append(dragItemFor(idx, ListKind::GameSlots));
-    cell.icons.append(iconFor(body));
+    cell.icons.append(iconForMod(body));
     for (const int ci : slotCostumeIndices(m_currentPage, body.slot)) {
       cell.items.append(dragItemFor(ci, ListKind::SlotCostumes));
-      cell.icons.append(iconFor(m_fullList.at(ci)));
+      cell.icons.append(iconForMod(m_fullList.at(ci)));
     }
     cell.isAdd = m_meta.contains(body.code.toLower());
   }
@@ -835,7 +835,7 @@ void NscRosterEditor::rebuildSlotCostumes()
   if (m_selectedSlot >= 1 && m_selectedSlot <= 24) {
     for (const int idx : slotCostumeIndices(m_currentPage, m_selectedSlot)) {
       items.append(dragItemFor(idx, ListKind::SlotCostumes));
-      icons.append(iconFor(m_fullList.at(idx)));
+      icons.append(iconForMod(m_fullList.at(idx)));
     }
   }
   m_slotCostumes->setItems(items, icons);
@@ -852,7 +852,7 @@ void NscRosterEditor::rebuildPlaceholders()
     for (const int ci : placeholderCostumeIndices(body.slot))
       items.append(dragItemFor(ci, ListKind::PlaceholderCostumes));
     groups.append(qMakePair(body, items));
-    icons.append(iconFor(body));
+    icons.append(iconForMod(body));
   }
   m_placeholders->setEntries(groups, icons);
   m_placeholders->setSelected(m_selectedPhIndex);
@@ -865,7 +865,7 @@ void NscRosterEditor::rebuildPlaceholderCostumes()
   if (m_selectedPhSlot >= 1) {
     for (const int idx : placeholderCostumeIndices(m_selectedPhSlot)) {
       items.append(dragItemFor(idx, ListKind::PlaceholderCostumes));
-      icons.append(iconFor(m_fullList.at(idx)));
+      icons.append(iconForMod(m_fullList.at(idx)));
     }
   }
   m_placeholderCostumes->setItems(items, icons);
