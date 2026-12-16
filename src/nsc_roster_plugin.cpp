@@ -62,12 +62,12 @@ void NscRosterPlugin::toggleEditor() const
 // --- IPluginTool：出现在 MO2「工具」下拉菜单 ---
 QString NscRosterPlugin::displayName() const
 {
-  return QStringLiteral("NSC 角色名单编辑器");
+  return QStringLiteral("Character Roster Editor");
 }
 
 QString NscRosterPlugin::tooltip() const
 {
-  return QStringLiteral("拖拽 ADD 忍者到选人页/槽位（仅 NSC / NS4）");
+  return QStringLiteral("Character Roster Editor — 拖拽 ADD 忍者到选人页/槽位（仅 NSC / NS4）");
 }
 
 QIcon NscRosterPlugin::icon() const
