@@ -326,6 +326,35 @@ bool writeAssignments(const QString& iniPath,
   return true;
 }
 
+bool writeCostumeAssignment(const QString& iniPath, const Assign& a, QString* err)
+{
+  QFile f(iniPath);
+  if (!f.open(QIODevice::ReadOnly)) {
+    if (err) *err = QStringLiteral("cannot open ini: ") + iniPath;
+    return false;
+  }
+  QList<QByteArray> lines = f.readAll().split('\n');
+  f.close();
+
+  iniSet(lines, QStringLiteral("ModManager"), QStringLiteral("EnableRosterChange"),
+         QStringLiteral("true"));
+  iniSet(lines, QStringLiteral("ModManager"), QStringLiteral("Page"),
+         QString::number(qMax(0, a.page)));
+  iniSet(lines, QStringLiteral("ModManager"), QStringLiteral("Slot"),
+         QString::number(qMax(0, a.slot)));
+  iniSet(lines, QStringLiteral("ModManager"), QStringLiteral("Costume"),
+         QString::number(qMax(0, a.costume)));
+
+  QFile out(iniPath);
+  if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    if (err) *err = QStringLiteral("cannot write ini: ") + iniPath;
+    return false;
+  }
+  out.write(lines.join('\n'));
+  out.close();
+  return true;
+}
+
 bool clearAssignments(const QString& iniPath, QString* err)
 {
   QFile f(iniPath);
