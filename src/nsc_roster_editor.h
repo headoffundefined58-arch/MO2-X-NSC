@@ -222,6 +222,7 @@ private:
   QList<RosterEntry> m_fullList;        // 原版 CharacterFullList
   QMap<QByteArray, EntryMeta> m_meta;   // code(lower) -> 归属/头像
   QSet<QByteArray> m_vanillaBases;      // 原版角色 base，用于区分 ADD 时装
+  IconSource::IconSource* m_iconSource = nullptr;  ///< 模组真实头像提取器
 
   GameSlots* m_slots = nullptr;
   CostumeList* m_slotCostumes = nullptr;
