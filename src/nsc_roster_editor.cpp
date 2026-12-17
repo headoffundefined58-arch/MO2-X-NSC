@@ -31,6 +31,7 @@
 #include <QVBoxLayout>
 #include <QMessageBox>
 #include <QSet>
+#include <QShowEvent>
 
 #include <algorithm>
 
@@ -521,12 +522,16 @@ NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& modsPat
   root->addLayout(pageRow);
 
   auto* buttons = new QHBoxLayout();
+  auto* refreshBtn = new QPushButton(QStringLiteral("刷新列表"));
   auto* restoreBtn = new QPushButton(QStringLiteral("还原点"));
   auto* initialBtn = new QPushButton(QStringLiteral("还原初始表"));
   auto* saveBtn = new QPushButton(QStringLiteral("保存分配"));
+  refreshBtn->setFont(cjkFontRoster(font()));
   restoreBtn->setFont(cjkFontRoster(font()));
   initialBtn->setFont(cjkFontRoster(font()));
   saveBtn->setFont(cjkFontRoster(font()));
+  refreshBtn->setToolTip(QStringLiteral("在 MO2 里增删/禁用模组后点此，待分配列表会即时更新"));
+  buttons->addWidget(refreshBtn, 1);
   buttons->addWidget(restoreBtn, 1);
   buttons->addWidget(initialBtn, 1);
   buttons->addWidget(saveBtn, 1);
@@ -546,12 +551,30 @@ NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& modsPat
   connect(m_slotCostumes, &CostumeList::itemDropped, this, &NscRosterEditor::onSlotCostumeDrop);
   connect(m_placeholders, &PlaceholderGrid::clicked, this, &NscRosterEditor::onPlaceholderClicked);
   connect(m_placeholders, &AvatarGrid::itemDropped, this, &NscRosterEditor::onPlaceholderDrop);
+  connect(refreshBtn, &QPushButton::clicked, this, &NscRosterEditor::refreshList);
   connect(restoreBtn, &QPushButton::clicked, this, &NscRosterEditor::restoreRoster);
   connect(initialBtn, &QPushButton::clicked, this, &NscRosterEditor::restoreInitialTable);
   connect(saveBtn, &QPushButton::clicked, this, &NscRosterEditor::save);
 
   m_iconSource = new IconSource::IconSource(m_modsPath);
 
+  loadFullList();
+  rebuild();
+}
+
+void NscRosterEditor::showEvent(QShowEvent* e)
+{
+  QDialog::showEvent(e);
+  // 每次显示都重新扫描 modlist.txt：MO2 里增删/禁用模组后即时反映。
+  refreshList();
+}
+
+void NscRosterEditor::refreshList()
+{
+  m_pageSpin->setValue(0);
+  m_currentPage = 0;
+  m_selectedSlot = 1;
+  m_selectedPhIndex = -1;
   loadFullList();
   rebuild();
 }
@@ -724,24 +747,22 @@ void NscRosterEditor::swapCostumeIndices(int page, int slot, int c1, int c2)
                    });
 }
 
-// --- LoadModList：读基准表整表 + 合并各 mod 的 CSP 碎片到占位区 ---
+// --- LoadModList：读基准表 + 只保留「原版 + 当前启用 ADD」的记录 ---
+// 实时性：每次调用都重新扫 modlist.txt（启用的 ADD）与基准表。
+// 基准表里凡是既不属于内嵌完整原版表、又不属于当前启用 ADD 的 code，
+// 一律视为「已删除/禁用 ADD 的历史残留」丢弃，不再出现在游戏槽位或待分配区。
 void NscRosterEditor::loadFullList()
 {
   m_fullList.clear();
   m_meta.clear();
 
-  QString err;
-  QList<Roster::VanillaRow> rows = Roster::readBaseTable(m_basePath, m_game, &err);
-  if (rows.isEmpty()) rows = Roster::vanillaRows(m_game);
-  for (const auto& r : rows) m_fullList.append(RosterEntry{r.code, r.page, r.slot, r.costume});
-
-  // 基准表已有 code 集合。
-  QSet<QByteArray> known;
-  for (const auto& r : m_fullList) known.insert(r.code.toLower());
-
+  // 当前启用的 ADD 模组（listAddEntries 内部按 modlist.txt 的 '+' 过滤）——
+  // 这是「有效 ADD code」的唯一权威来源。
   const QList<Roster::Entry> adds = Roster::listAddEntries(m_modsPath, m_modlistFile, m_game);
+  QSet<QByteArray> enabledAddCodes;
   for (const auto& e : adds) {
-    const QByteArray key = e.code.toLower();
+    const QByteArray key = e.code.toLower().trimmed();
+    enabledAddCodes.insert(key);
     EntryMeta& meta = m_meta[key];
     if (meta.modDir.isEmpty()) {
       meta.modDir = e.modDir;
@@ -756,11 +777,34 @@ void NscRosterEditor::loadFullList()
         if (!png.isEmpty()) meta.icon.loadFromData(png, "PNG");
       }
     }
-    if (known.contains(key)) continue;  // 已在基准表：保留其现有坐标
+  }
+
+  // 原版 code 白名单：内嵌完整 NSC/NS4 表（不随基准表被写脏）。
+  // 若因资源缺失读不到，则跳过过滤，避免误删全部原版。
+  const QList<Roster::VanillaRow> vanilla = Roster::vanillaRows(m_game);
+  QSet<QByteArray> vanillaCodes;
+  for (const auto& v : vanilla) vanillaCodes.insert(v.code.toLower().trimmed());
+
+  QString err;
+  QList<Roster::VanillaRow> rows = Roster::readBaseTable(m_basePath, m_game, &err);
+  if (rows.isEmpty()) rows = vanilla;
+  QSet<QByteArray> known;
+  for (const auto& r : rows) {
+    const QByteArray key = r.code.toLower().trimmed();
+    if (!vanillaCodes.isEmpty() &&
+        !vanillaCodes.contains(key) && !enabledAddCodes.contains(key))
+      continue;  // 已删除/禁用 ADD 的残留坐标，丢弃
+    m_fullList.append(RosterEntry{r.code, r.page, r.slot, r.costume});
+    known.insert(key);
+  }
+
+  // 基准表里没有的启用 ADD（新装模组）：按作者 ini 的显式坐标落位，
+  // 没写分配才落占位区。
+  for (const auto& e : adds) {
+    const QByteArray key = e.code.toLower().trimmed();
+    if (known.contains(key)) continue;
     RosterEntry ne;
     ne.code = e.code;
-    // 作者在 character_config.ini / model_config.ini 写好的 Page/Slot/Costume
-    // 是权威；只有完全没写分配时才落到占位区，绝不自作主张重新分配。
     if (e.page >= 0 && e.slot >= 1) {
       ne.page = e.page;
       ne.slot = e.slot;

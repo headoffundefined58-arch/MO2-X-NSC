@@ -18,6 +18,7 @@
 class QDragEnterEvent;
 class QDragMoveEvent;
 class QDropEvent;
+class QShowEvent;
 class QMimeData;
 class QMouseEvent;
 class QPaintEvent;
@@ -175,7 +176,11 @@ public:
                            const QString& modlistFile, const QString& game,
                            QWidget* parent = nullptr);
 
+protected:
+  void showEvent(QShowEvent* e) override;  // 每次打开窗口都重扫，保证实时
+
 private slots:
+  void refreshList();  // 重新扫描启用模组，即时更新待分配列表
   void save();
   void restoreRoster();
   void restoreInitialTable();  // 还原到模组作者预设的初始归属
