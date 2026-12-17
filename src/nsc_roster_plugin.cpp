@@ -121,7 +121,7 @@ class NscGameRequirement : public MOBase::IPluginRequirement
 public:
   std::optional<Problem> check(MOBase::IOrganizer* o) const override
   {
-    const QString msg = QStringLiteral("NSC / NS4 only");
+    const QString msg = QStringLiteral("仅支持 NSC / NS4");
     if (!o) return Problem(msg);
     const MOBase::IPluginGame* game = o->managedGame();
     if (!game) return Problem(msg);
