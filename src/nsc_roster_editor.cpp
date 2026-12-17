@@ -506,15 +506,15 @@ NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& profile
     box->addWidget(w, 1);
     columns->addLayout(box, 1);
   };
-  addColumn(m_slots, QStringLiteral("游戏槽位 (Game slots)"));
-  addColumn(m_slotCostumes, QStringLiteral("时装 (Costumes)"));
-  addColumn(m_placeholders, QStringLiteral("占位忍者 (Placeholders)"));
+  addColumn(m_slots, QStringLiteral("游戏槽位"));
+  addColumn(m_slotCostumes, QStringLiteral("时装列表"));
+  addColumn(m_placeholders, QStringLiteral("占位忍者"));
   addColumn(m_placeholderCostumes, QStringLiteral("占位时装"));
   root->addLayout(columns, 1);
 
   auto* pageRow = new QHBoxLayout();
   pageRow->addStretch(1);
-  auto* pageLabel = new QLabel(QStringLiteral("页码 (Page)"));
+  auto* pageLabel = new QLabel(QStringLiteral("页码"));
   pageLabel->setFont(cjkFontRoster(font()));
   pageRow->addWidget(pageLabel);
   m_pageSpin = new QSpinBox();
@@ -526,8 +526,8 @@ NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& profile
   root->addLayout(pageRow);
 
   auto* buttons = new QHBoxLayout();
-  auto* restoreBtn = new QPushButton(QStringLiteral("还原点 (Restore)"));
-  auto* saveBtn = new QPushButton(QStringLiteral("保存分配 (Save)"));
+  auto* restoreBtn = new QPushButton(QStringLiteral("还原点"));
+  auto* saveBtn = new QPushButton(QStringLiteral("保存分配"));
   restoreBtn->setFont(cjkFontRoster(font()));
   saveBtn->setFont(cjkFontRoster(font()));
   buttons->addWidget(restoreBtn, 1);
