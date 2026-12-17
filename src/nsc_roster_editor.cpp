@@ -859,9 +859,11 @@ void NscRosterEditor::rebuildPlaceholders()
     QVector<DragItem> items;
     items.append(dragItemFor(idx, ListKind::Placeholders));
     // 统计该 ADD 忍者自带的时装数，仅用于角标 ×N；整组落槽按 slot 匹配。
-    for (const auto& r : m_fullList)
+    for (int k = 0; k < m_fullList.size(); ++k) {
+      const RosterEntry& r = m_fullList.at(k);
       if (r.page < 0 && r.slot == body.slot && r.costume != 0)
-        items.append(dragItemFor(m_fullList.indexOf(r), ListKind::Placeholders));
+        items.append(dragItemFor(k, ListKind::Placeholders));
+    }
     groups.append(qMakePair(body, items));
     icons.append(iconForMod(body));
   }
