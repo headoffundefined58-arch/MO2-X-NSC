@@ -76,9 +76,13 @@ public:
   void setSelected(int index);
 signals:
   void clicked(int index);
+  void itemDropped(DragItem item);  // 占位区作为拖入目标
 protected:
   void mousePressEvent(QMouseEvent* e) override;
   void mouseMoveEvent(QMouseEvent* e) override;
+  void dragEnterEvent(QDragEnterEvent* e) override;
+  void dragMoveEvent(QDragMoveEvent* e) override;
+  void dropEvent(QDropEvent* e) override;
   void paintEvent(QPaintEvent* e) override;
   virtual DragItem itemAt(int index) const = 0;
   int tileAt(const QPoint& pos, int& index) const;

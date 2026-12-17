@@ -96,7 +96,27 @@ static DragItem entryFromMime(const QMimeData* md)
 AvatarGrid::AvatarGrid(QWidget* parent) : QWidget(parent)
 {
   setMouseTracking(true);
+  setAcceptDrops(true);  // 占位忍者/占位时装区也要能接收拖回
   setFont(cjkFontRoster(font()));
+}
+
+void AvatarGrid::dragEnterEvent(QDragEnterEvent* e)
+{
+  if (hasEntryMime(e->mimeData())) e->acceptProposedAction();
+  else e->ignore();
+}
+
+void AvatarGrid::dragMoveEvent(QDragMoveEvent* e)
+{
+  if (hasEntryMime(e->mimeData())) e->acceptProposedAction();
+  else e->ignore();
+}
+
+void AvatarGrid::dropEvent(QDropEvent* e)
+{
+  if (!hasEntryMime(e->mimeData())) return;
+  emit itemDropped(entryFromMime(e->mimeData()));
+  e->acceptProposedAction();
 }
 
 QSize AvatarGrid::sizeHint() const
@@ -541,6 +561,9 @@ NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& profile
   connect(m_slots, &GameSlots::itemDropped, this, &NscRosterEditor::onGameSlotDrop);
   connect(m_slotCostumes, &CostumeList::itemDropped, this, &NscRosterEditor::onSlotCostumeDrop);
   connect(m_placeholders, &PlaceholderGrid::clicked, this, &NscRosterEditor::onPlaceholderClicked);
+  connect(m_placeholders, &AvatarGrid::itemDropped, this, &NscRosterEditor::onPlaceholderDrop);
+  connect(m_placeholderCostumes, &AvatarGrid::itemDropped,
+          this, &NscRosterEditor::onPlaceholderCostumeDrop);
   connect(m_placeholderCostumes, &PlaceholderCostumeGrid::clicked,
           this, [this](int) { /* 占位时装点击不改选中角色 */ });
   connect(restoreBtn, &QPushButton::clicked, this, &NscRosterEditor::restoreRoster);
@@ -991,8 +1014,25 @@ void NscRosterEditor::onPlaceholderDrop(DragItem item)
 
 void NscRosterEditor::onPlaceholderCostumeDrop(DragItem item)
 {
-  // 占位时装区仅作为来源展示；跨列移动由 CostumeList/GameSlots 的 drop 处理。
-  Q_UNUSED(item);
+  // 占位时装区 = 当前选中占位忍者(m_selectedPhSlot)的服装子视图。
+  // 拖回这里 = 把记录挂回该占位忍者，作为它的下一件服装。
+  if (m_selectedPhSlot < 1) {
+    onPlaceholderDrop(item);  // 未选中占位忍者：退化为占位忍者区处理
+    return;
+  }
+  int maxC = -1;
+  for (const auto& r : m_fullList)
+    if (r.page < 0 && r.slot == m_selectedPhSlot && r.costume > maxC) maxC = r.costume;
+  const int newCostume = maxC + 1;
+  for (auto& r : m_fullList) {
+    if (r.page == item.page && r.slot == item.slot && r.costume == item.costume) {
+      r.page = -1;
+      r.slot = m_selectedPhSlot;
+      r.costume = newCostume;
+      break;
+    }
+  }
+  rebuild();
 }
 
 // --- SaveRoster：按 CSP_code 写回各 mod ini + 整表 SaveFileAs ---
