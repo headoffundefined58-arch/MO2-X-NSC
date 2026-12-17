@@ -554,15 +554,15 @@ QList<Entry> listAddEntries(const QString& basePath, const QString& profile,
 ///   basePath = E:/MO2（2.5.2）/NARUTO X BORUTO
 ///   toolchain = E:/MO2（2.5.2）/nsc-toolchain
 /// 旧实现把 /nsc-toolchain 拼在 basePath 下，导致「还原点」找不到 vanilla 表。
-/// 依次尝试：父目录 → basePath 自身（旧布局兼容），取存在者。
+/// 正确做法：只从 basePath 的父目录取，不再兼容实例目录下的错误路径。
 static QString toolchainRoot(const QString& basePath)
 {
+  // basePath 是 MO2 实例目录（.../MO2（2.5.2）/NARUTO X BORUTO），
+  // nsc-toolchain 固定在其父级（.../MO2（2.5.2）/nsc-toolchain）。
+  // 不再兼容实例目录下的错误路径；cdUp 失败返回空串，让读表报错而不是拼错路径。
   QDir inst(basePath);
-  if (inst.cdUp()) {
-    const QString candidate = inst.absoluteFilePath(QStringLiteral("nsc-toolchain"));
-    if (QFileInfo::exists(candidate)) return candidate;
-  }
-  return basePath + QStringLiteral("/nsc-toolchain");
+  if (!inst.cdUp()) return QString();
+  return inst.absoluteFilePath(QStringLiteral("nsc-toolchain"));
 }
 
 static QString baseTablePath(const QString& basePath, const QString& game)
