@@ -690,6 +690,102 @@ bool restoreBaseTable(const QString& basePath, const QString& game, QString* err
   return true;
 }
 
+int restoreInitialTable(const QString& basePath, const QString& profile,
+                        const QString& game, QStringList* errs)
+{
+  int count = 0;
+
+  for (const QString& name : enabledMods(basePath, profile)) {
+    const QString modDir = basePath + QStringLiteral("/mods/") + name;
+    if (!QFileInfo(modDir).isDir() || !isAddMod(modDir)) continue;
+
+    for (const QString& cfgDir : configDirsOf(modDir)) {
+      // CSP 碎片：模组作者打包时的原始 Page/Slot/Costume（未被编辑器写脏）。
+      const QString csp = cfgDir + QStringLiteral("/data/ui/max/select/characterSelectParam.xfbin");
+      QString cspPath = csp;
+      if (!QFileInfo::exists(cspPath)) {
+        QDirIterator it(cfgDir, QStringList{QStringLiteral("characterSelectParam.xfbin")},
+                        QDir::Files, QDirIterator::Subdirectories);
+        cspPath = it.hasNext() ? it.next() : QString();
+      }
+      if (cspPath.isEmpty()) continue;
+
+      QFile cf(cspPath);
+      if (!cf.open(QIODevice::ReadOnly)) continue;
+      const QByteArray b = cf.readAll();
+      cf.close();
+      int n = 0;
+      const int sof = locateSof(b, &n);
+      if (sof < 0 || n <= 0) continue;
+      const int ent = sof + 0x10;
+      constexpr int REC = 0x140;
+
+      // 注册 ini（写回目标）。
+      QString iniPath;
+      for (const QString& f : QStringList{QStringLiteral("character_config.ini"),
+                                          QStringLiteral("model_config.ini")}) {
+        const QString p = cfgDir + QLatin1Char('/') + f;
+        if (QFileInfo::exists(p)) { iniPath = p; break; }
+      }
+      if (iniPath.isEmpty()) continue;
+
+      QFile inf(iniPath);
+      if (!inf.open(QIODevice::ReadOnly)) {
+        if (errs) errs->append(QStringLiteral("cannot open ini: ") + iniPath);
+        continue;
+      }
+      QList<QByteArray> lines = inf.readAll().split('\n');
+      inf.close();
+      iniSet(lines, QStringLiteral("ModManager"), QStringLiteral("EnableRosterChange"),
+             QStringLiteral("true"));
+
+      bool wrote = false;
+      const bool isCostumeMod = !modCharacode(iniPath).isEmpty();
+      for (int i = 0; i < n; ++i) {
+        const int e = ent + i * REC;
+        if (e + REC > b.size()) break;
+        const QByteArray code = recordCode(b, e);
+        if (code.isEmpty()) continue;
+        const int pg = int(qint32(le32(b, e + 0x08)));
+        const int sl = int(qint32(le32(b, e + 0x0C)));
+        const int cs = int(qint32(le32(b, e + 0x10)));
+        const QString pv = QString::number(qMax(0, pg));
+        const QString sv = QString::number(qMax(0, sl));
+        const QString cv = QString::number(qMax(0, cs));
+
+        if (isCostumeMod) {
+          // ADD 时装：作者预设写在 [ModManager] 段（Characode=原版角色）。
+          iniSet(lines, QStringLiteral("ModManager"), QStringLiteral("Page"), pv);
+          iniSet(lines, QStringLiteral("ModManager"), QStringLiteral("Slot"), sv);
+          iniSet(lines, QStringLiteral("ModManager"), QStringLiteral("Costume"), cv);
+        }
+        // 两套字段都写，NSC/NS4 工具链都能读。
+        iniSet(lines, QString::fromUtf8(code), QStringLiteral("Page"), pv);
+        iniSet(lines, QString::fromUtf8(code), QStringLiteral("Slot"), sv);
+        iniSet(lines, QString::fromUtf8(code), QStringLiteral("Page_NS4"), pv);
+        iniSet(lines, QString::fromUtf8(code), QStringLiteral("Slot_NS4"), sv);
+        iniSet(lines, QString::fromUtf8(code), QStringLiteral("Costume"), cv);
+        wrote = true;
+      }
+
+      if (wrote) {
+        QFile out(iniPath);
+        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+          if (errs) errs->append(QStringLiteral("cannot write ini: ") + iniPath);
+          continue;
+        }
+        out.write(lines.join('\n'));
+        out.close();
+        ++count;
+      }
+    }
+  }
+
+  QString err;
+  if (!restoreBaseTable(basePath, game, &err) && errs) errs->append(err);
+  return count;
+}
+
 QSet<QPair<int, int>> vanillaOccupiedSlots(const QString& basePath, const QString& game)
 {
   Q_UNUSED(basePath);

@@ -547,10 +547,13 @@ NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& profile
 
   auto* buttons = new QHBoxLayout();
   auto* restoreBtn = new QPushButton(QStringLiteral("还原点"));
+  auto* initialBtn = new QPushButton(QStringLiteral("还原初始表"));
   auto* saveBtn = new QPushButton(QStringLiteral("保存分配"));
   restoreBtn->setFont(cjkFontRoster(font()));
+  initialBtn->setFont(cjkFontRoster(font()));
   saveBtn->setFont(cjkFontRoster(font()));
   buttons->addWidget(restoreBtn, 1);
+  buttons->addWidget(initialBtn, 1);
   buttons->addWidget(saveBtn, 1);
   root->addLayout(buttons);
 
@@ -567,6 +570,7 @@ NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& profile
   connect(m_placeholderCostumes, &PlaceholderCostumeGrid::clicked,
           this, [this](int) { /* 占位时装点击不改选中角色 */ });
   connect(restoreBtn, &QPushButton::clicked, this, &NscRosterEditor::restoreRoster);
+  connect(initialBtn, &QPushButton::clicked, this, &NscRosterEditor::restoreInitialTable);
   connect(saveBtn, &QPushButton::clicked, this, &NscRosterEditor::save);
 
   m_iconSource = new IconSource::IconSource(m_basePath + QStringLiteral("/mods"));
@@ -1080,6 +1084,28 @@ void NscRosterEditor::save()
     return;
   }
   QMessageBox::information(this, QStringLiteral("已保存"), QStringLiteral("名单已保存。"));
+}
+
+// --- 还原初始表：把 ADD 归属恢复成模组作者预设（CSP 碎片原始坐标）---
+void NscRosterEditor::restoreInitialTable()
+{
+  const auto ans = QMessageBox::question(
+      this, QStringLiteral("还原初始表"),
+      QStringLiteral("将所有 ADD 恢复到模组作者预设的初始位置？\n当前手动分配会被覆盖。"),
+      QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+  if (ans != QMessageBox::Yes) return;
+
+  QStringList errs;
+  const int n = Roster::restoreInitialTable(m_basePath, m_profile, m_game, &errs);
+  if (!errs.isEmpty())
+    QMessageBox::warning(this, QStringLiteral("还原失败"), errs.join(QLatin1Char('\n')));
+  else
+    QMessageBox::information(this, QStringLiteral("已还原"),
+                             QStringLiteral("已恢复 %1 个模组的作者预设归属。").arg(n));
+
+  m_pageSpin->setValue(0);
+  loadFullList();
+  rebuild();
 }
 
 // --- RestoreRoster：vanilla 覆盖 + 所有 mod EnableRosterChange=false ---

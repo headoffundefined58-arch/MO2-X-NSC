@@ -96,6 +96,12 @@ bool writeBaseTable(const QString& basePath, const QString& game,
 /// 复制回 characterSelectParam.xfbin（官方 RestoreRoster 第一步）。
 bool restoreBaseTable(const QString& basePath, const QString& game, QString* err = nullptr);
 
+/// 还原初始表：把每个启用 ADD 模组 ini 里被编辑器写脏的 Page/Slot/Costume
+/// 恢复成模组作者打包在 CSP 碎片(characterSelectParam.xfbin)里的原始坐标。
+/// 同时把基准表恢复成 vanilla。返回处理的 ini 数量，err 汇总失败项。
+int restoreInitialTable(const QString& basePath, const QString& profile,
+                        const QString& game, QStringList* errs);
+
 /// 返回原版已占用的所有 (page,costume0 slot)：工具链表 + 内嵌的完整 NSC 表。
 /// 工具链 NSC 表缺 9nns00(P7/S12)，只靠它会把 ADD 分到原版角色头上。
 /// 供编辑器给 ADD 分配空槽/校验拖拽时避让——绝不沿用 ADD 碎片写死的位置。
