@@ -29,7 +29,9 @@ namespace nsc {
 // 用 sender_name 判定来源。序列化进 MIME，让目标 widget 知道来源列表。
 static const char* kRosterEntryMime = "application/x-nsc-roster-entry";
 
-enum class ListKind { GameSlots, SlotCostumes, Placeholders, PlaceholderCostumes };
+// 只保留三列：游戏槽位 / 时装列表 / 占位忍者。
+// ADD 忍者作为独立忍者占槽（281+），不再支持「变原版角色时装形态」。
+enum class ListKind { GameSlots, SlotCostumes, Placeholders };
 
 struct DragItem {
   ListKind from = ListKind::Placeholders;
@@ -106,17 +108,6 @@ protected:
   DragItem itemAt(int index) const override;
 };
 
-/// 占位时装头像网格：单个 costume 记录可拖。
-class PlaceholderCostumeGrid : public AvatarGrid
-{
-  Q_OBJECT
-public:
-  explicit PlaceholderCostumeGrid(QWidget* parent = nullptr);
-  void setItems(const QVector<DragItem>& items, const QVector<QPixmap>& icons);
-protected:
-  DragItem itemAt(int index) const override;
-};
-
 /// 游戏槽位的时装列表：显示选中 slot 的 costume>0 记录，可拖出/接收。
 class CostumeList : public QListWidget
 {
@@ -172,8 +163,9 @@ private:
 };
 
 /// MO2 工具菜单里的 Character Roster Editor：忠实移植 NSC 管理器。
-/// 左侧游戏槽位 / 中部选中槽的时装 / 右侧占位忍者 / 最右占位时装；
-/// 底部页码 +「还原点」「保存分配」。数据层为扁平 fullList。
+/// 三列：游戏槽位 / 选中槽的时装列表 / ADD 忍者（未分配）。
+/// ADD 忍者占独立忍者槽（281+），不支持变原版角色时装形态。
+/// 底部页码 +「还原点」「还原初始表」「保存分配」。数据层为扁平 fullList。
 class NscRosterEditor : public QDialog
 {
   Q_OBJECT
@@ -194,14 +186,12 @@ private slots:
   void onSlotCostumeDrop(DragItem item);
   void onPlaceholderClicked(int index);
   void onPlaceholderDrop(DragItem item);
-  void onPlaceholderCostumeDrop(DragItem item);
 
 private:
   // --- 原版 ViewModel 派生列表 ---
   QList<int> gameRowIndices(int page) const;          // CharacterList
   QList<int> placeholderIndices() const;              // CharacterPlaceHolderList
   QList<int> slotCostumeIndices(int page, int slot) const;  // CostumePlaceHolderList
-  QList<int> placeholderCostumeIndices(int slot) const;     // PlaceholderCostumePlaceHolderList
 
   // --- 原版拖放原语 ---
   void replaceSlots(int sourcePage, int sourceSlot, int targetPage, int targetSlot = -1);
@@ -217,7 +207,6 @@ private:
   void rebuildSlots();
   void rebuildSlotCostumes();
   void rebuildPlaceholders();
-  void rebuildPlaceholderCostumes();
   QPixmap iconFor(const RosterEntry& e) const;
   QPixmap iconForMod(const RosterEntry& e) const;
   DragItem dragItemFor(int index, ListKind from) const;
@@ -234,12 +223,10 @@ private:
   GameSlots* m_slots = nullptr;
   CostumeList* m_slotCostumes = nullptr;
   PlaceholderGrid* m_placeholders = nullptr;
-  PlaceholderCostumeGrid* m_placeholderCostumes = nullptr;
   QSpinBox* m_pageSpin = nullptr;
 
   int m_currentPage = 0;
   int m_selectedSlot = 1;       // SelectedCharacterIndex + 1
-  int m_selectedPhSlot = -1;    // SelectedPlaceholderCharacterIndex 对应的 slot
   int m_selectedPhIndex = -1;   // 占位列表中的索引
 };
 
