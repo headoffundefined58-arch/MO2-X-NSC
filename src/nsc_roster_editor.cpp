@@ -498,9 +498,11 @@ void GameSlots::paintEvent(QPaintEvent*)
 // ---------------------------------------------------------------------------
 // NscRosterEditor — 忠实移植原版 CharacterRosterEditorViewModel
 // ---------------------------------------------------------------------------
-NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& profile,
-                                 const QString& game, QWidget* parent)
-    : QDialog(parent), m_basePath(basePath), m_profile(profile), m_game(game)
+NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& modsPath,
+                                 const QString& modlistFile, const QString& game,
+                                 QWidget* parent)
+    : QDialog(parent), m_basePath(basePath), m_modsPath(modsPath),
+      m_modlistFile(modlistFile), m_game(game)
 {
   setWindowTitle(QStringLiteral("Character Roster Editor  [%1]").arg(game));
   setModal(false);
@@ -573,7 +575,7 @@ NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& profile
   connect(initialBtn, &QPushButton::clicked, this, &NscRosterEditor::restoreInitialTable);
   connect(saveBtn, &QPushButton::clicked, this, &NscRosterEditor::save);
 
-  m_iconSource = new IconSource::IconSource(m_basePath + QStringLiteral("/mods"));
+  m_iconSource = new IconSource::IconSource(m_modsPath);
 
   loadFullList();
   rebuild();
@@ -772,7 +774,7 @@ void NscRosterEditor::loadFullList()
   QSet<QByteArray> known;
   for (const auto& r : m_fullList) known.insert(r.code.toLower());
 
-  const QList<Roster::Entry> adds = Roster::listAddEntries(m_basePath, m_profile, m_game);
+  const QList<Roster::Entry> adds = Roster::listAddEntries(m_modsPath, m_modlistFile, m_game);
   for (const auto& e : adds) {
     const QByteArray key = e.code.toLower();
     EntryMeta& meta = m_meta[key];
@@ -1043,7 +1045,7 @@ void NscRosterEditor::onPlaceholderCostumeDrop(DragItem item)
 void NscRosterEditor::save()
 {
   QStringList errs;
-  const QList<Roster::Entry> adds = Roster::listAddEntries(m_basePath, m_profile, m_game);
+  const QList<Roster::Entry> adds = Roster::listAddEntries(m_modsPath, m_modlistFile, m_game);
 
   QMap<QString, QList<QPair<QByteArray, Roster::Assign>>> byIni;
   for (const auto& e : adds) {
@@ -1096,7 +1098,7 @@ void NscRosterEditor::restoreInitialTable()
   if (ans != QMessageBox::Yes) return;
 
   QStringList errs;
-  const int n = Roster::restoreInitialTable(m_basePath, m_profile, m_game, &errs);
+  const int n = Roster::restoreInitialTable(m_basePath, m_modsPath, m_modlistFile, m_game, &errs);
   if (!errs.isEmpty())
     QMessageBox::warning(this, QStringLiteral("还原失败"), errs.join(QLatin1Char('\n')));
   else
@@ -1119,7 +1121,7 @@ void NscRosterEditor::restoreRoster()
   QStringList errs;
   QString err;
   if (!Roster::restoreBaseTable(m_basePath, m_game, &err)) errs.append(err);
-  const QList<Roster::Entry> adds = Roster::listAddEntries(m_basePath, m_profile, m_game);
+  const QList<Roster::Entry> adds = Roster::listAddEntries(m_modsPath, m_modlistFile, m_game);
   QSet<QString> inis;
   for (const auto& e : adds) if (!e.iniPath.isEmpty()) inis.insert(e.iniPath);
   for (const QString& ini : inis)

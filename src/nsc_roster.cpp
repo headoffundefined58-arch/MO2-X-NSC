@@ -51,10 +51,11 @@ QByteArray recordCode(const QByteArray& b, int recordAddr)
 }
 
 /// 读 modlist.txt 里 '+' 开头的启用模组名。
-QStringList enabledMods(const QString& basePath, const QString& profile)
+/// modlistFile 由 MO2 IOrganizer::profilePath() + "/modlist.txt" 提供（不硬编码）。
+QStringList enabledMods(const QString& modlistFile)
 {
   QStringList out;
-  QFile f(basePath + QStringLiteral("/profiles/") + profile + QStringLiteral("/modlist.txt"));
+  QFile f(modlistFile);
   if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return out;
   for (const QByteArray& raw : f.readAll().split('\n')) {
     const QByteArray line = raw.trimmed();
@@ -434,12 +435,12 @@ bool explicitSlotForFrag(const QString& frag, int& page, int& slot)
   return false;
 }
 
-QList<Entry> listAddEntries(const QString& basePath, const QString& profile,
+QList<Entry> listAddEntries(const QString& modsPath, const QString& modlistFile,
                             const QString& game)
 {
   QList<Entry> out;
-  for (const QString& name : enabledMods(basePath, profile)) {
-    const QString modDir = basePath + QStringLiteral("/mods/") + name;
+  for (const QString& name : enabledMods(modlistFile)) {
+    const QString modDir = modsPath + QLatin1Char('/') + name;
     if (!QFileInfo(modDir).isDir() || !isAddMod(modDir)) continue;
 
     for (const QString& cfgDir : configDirsOf(modDir)) {
@@ -690,13 +691,14 @@ bool restoreBaseTable(const QString& basePath, const QString& game, QString* err
   return true;
 }
 
-int restoreInitialTable(const QString& basePath, const QString& profile,
-                        const QString& game, QStringList* errs)
+int restoreInitialTable(const QString& basePath, const QString& modsPath,
+                        const QString& modlistFile, const QString& game,
+                        QStringList* errs)
 {
   int count = 0;
 
-  for (const QString& name : enabledMods(basePath, profile)) {
-    const QString modDir = basePath + QStringLiteral("/mods/") + name;
+  for (const QString& name : enabledMods(modlistFile)) {
+    const QString modDir = modsPath + QLatin1Char('/') + name;
     if (!QFileInfo(modDir).isDir() || !isAddMod(modDir)) continue;
 
     for (const QString& cfgDir : configDirsOf(modDir)) {

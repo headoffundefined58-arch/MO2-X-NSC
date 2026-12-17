@@ -179,8 +179,9 @@ class NscRosterEditor : public QDialog
   Q_OBJECT
 
 public:
-  explicit NscRosterEditor(const QString& basePath, const QString& profile,
-                           const QString& game, QWidget* parent = nullptr);
+  explicit NscRosterEditor(const QString& basePath, const QString& modsPath,
+                           const QString& modlistFile, const QString& game,
+                           QWidget* parent = nullptr);
 
 private slots:
   void save();
@@ -222,7 +223,8 @@ private:
   DragItem dragItemFor(int index, ListKind from) const;
 
   QString m_basePath;
-  QString m_profile;
+  QString m_modsPath;      ///< MO2 IOrganizer::modsPath()，模组真实目录
+  QString m_modlistFile;   ///< MO2 profilePath()/modlist.txt
   QString m_game;
   QList<RosterEntry> m_fullList;        // 原版 CharacterFullList
   QMap<QByteArray, EntryMeta> m_meta;   // code(lower) -> 归属/头像

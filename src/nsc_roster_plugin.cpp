@@ -50,9 +50,15 @@ void NscRosterPlugin::toggleEditor() const
   if (g != QStringLiteral("NSC") && g != QStringLiteral("NS4")) return;
 
   if (!m_editor) {
-    m_editor = new nsc::NscRosterEditor(m_organizer->basePath(),
-                                        m_organizer->profileName(), g,
-                                        m_parentWidget);
+    // 模组/配置档案路径一律从 MO2 设置读取，不硬编码 basePath+/mods。
+    // 用户在 MO2「设置→路径」里改过模组目录时，这里自动跟着走。
+    const QString modsPath = m_organizer->modsPath();
+    const QString profilePath = m_organizer->profilePath();
+    const QString modlistFile = profilePath.isEmpty()
+        ? QString()
+        : profilePath + QStringLiteral("/modlist.txt");
+    m_editor = new nsc::NscRosterEditor(m_organizer->basePath(), modsPath,
+                                        modlistFile, g, m_parentWidget);
   }
   m_editor->show();
   m_editor->raise();
