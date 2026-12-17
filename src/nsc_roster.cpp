@@ -1068,12 +1068,12 @@ BindResult bindMovesetToCostume(const QString& modsPath, const QString& modlistF
   const QString iniPath = cfgDir + QStringLiteral("/model_config.ini");
   { QFile o(iniPath);
     if (o.open(QIODevice::WriteOnly | QIODevice::Text)) {
-      QByteArray txt;
-      txt += "[ModManager]\r\n";
-      txt += "Characode=" + target.characode + "\r\n";
-      txt += "Game=" + g + "\r\n";
-      txt += "EnableRosterChange=false\r\n";
-      o.write(txt);
+      QString iniTxt;
+      iniTxt += QStringLiteral("[ModManager]\r\n");
+      iniTxt += QStringLiteral("Characode=") + QString::fromUtf8(target.characode) + QStringLiteral("\r\n");
+      iniTxt += QStringLiteral("Game=") + g + QStringLiteral("\r\n");
+      iniTxt += QStringLiteral("EnableRosterChange=false\r\n");
+      o.write(iniTxt.toUtf8());
     } }
 
   // nsc_mod.json（编译器判据）
