@@ -467,25 +467,48 @@ QList<Entry> listAddEntries(const QString& basePath, const QString& profile,
       // 不是当前 cfgDir（如 3ssk_01）；从 enabledMods 的 name 直接取。
       QString modIcon;
       {
-        QDir dir = QFileInfo(iniPath).absoluteDir();
-        for (int up = 0; up < 6 && modIcon.isEmpty(); ++up) {
-          const QString cand = dir.absoluteFilePath(QStringLiteral("mod_icon.png"));
-          if (QFileInfo::exists(cand)) { modIcon = cand; break; }
-          if (!dir.cdUp()) break;
+        // ADD 忍者头像统一优先读画廊 cache：plugins/nsc_gallery_cache/<模组根名>/。
+        // 文件名不限 mod_icon.png，与画廊 coverInCache 一致（任意 png/jpg/jpeg，
+        // 优先 mod_icon/thumbnail），这样 ADD 忍者只要 cache 有展示图就能显示。
+        QString key = name;  // 模组根目录名，与画廊 cacheKey 一致
+        for (const QChar c : {QChar('/'), QChar('\\'), QChar(':'), QChar('*'),
+                              QChar('?'), QChar('"'), QChar('<'), QChar('>'),
+                              QChar('|')}) {
+          key.replace(c, QLatin1Char('_'));
         }
-        if (modIcon.isEmpty()) {
-          QString key = name;  // 模组根目录名，与画廊 cacheKey 一致
-          for (const QChar c : {QChar('/'), QChar('\\'), QChar(':'), QChar('*'),
-                                QChar('?'), QChar('"'), QChar('<'), QChar('>'),
-                                QChar('|')}) {
-            key.replace(c, QLatin1Char('_'));
+        key = key.trimmed();
+        if (key.isEmpty()) key = QStringLiteral("mod");
+        const QString cacheDir = QCoreApplication::applicationDirPath() +
+            QStringLiteral("/plugins/nsc_gallery_cache/") + key;
+        QDir cd(cacheDir);
+        const QStringList imgs = cd.entryList(
+            QStringList{QStringLiteral("*.png"), QStringLiteral("*.jpg"),
+                        QStringLiteral("*.jpeg")},
+            QDir::Files | QDir::Readable, QDir::Name);
+        const QStringList preferred{
+            QStringLiteral("mod_icon.png"), QStringLiteral("mod_icon.jpg"),
+            QStringLiteral("mod_icon.jpeg"), QStringLiteral("thumbnail.png"),
+            QStringLiteral("thumbnail.jpg"), QStringLiteral("thumbnail.jpeg")};
+        for (const QString& want : preferred) {
+          for (const QString& f : imgs) {
+            if (f.compare(want, Qt::CaseInsensitive) == 0) {
+              modIcon = cd.absoluteFilePath(f);
+              break;
+            }
           }
-          key = key.trimmed();
-          if (key.isEmpty()) key = QStringLiteral("mod");
-          const QString cand = QCoreApplication::applicationDirPath() +
-              QStringLiteral("/plugins/nsc_gallery_cache/") + key +
-              QStringLiteral("/mod_icon.png");
-          if (QFileInfo::exists(cand)) modIcon = cand;
+          if (!modIcon.isEmpty()) break;
+        }
+        if (modIcon.isEmpty() && !imgs.isEmpty())
+          modIcon = cd.absoluteFilePath(imgs.first());
+
+        // cache 无展示图时，回退到模组目录/子目录的 mod_icon.png（源目录）。
+        if (modIcon.isEmpty()) {
+          QDir dir = QFileInfo(iniPath).absoluteDir();
+          for (int up = 0; up < 6 && modIcon.isEmpty(); ++up) {
+            const QString cand = dir.absoluteFilePath(QStringLiteral("mod_icon.png"));
+            if (QFileInfo::exists(cand)) { modIcon = cand; break; }
+            if (!dir.cdUp()) break;
+          }
         }
       }
 
@@ -527,11 +550,26 @@ QList<Entry> listAddEntries(const QString& basePath, const QString& profile,
   return out;
 }
 
+/// nsc-toolchain 的根不是 MO2 实例目录（basePath），而是它的父目录：
+///   basePath = E:/MO2（2.5.2）/NARUTO X BORUTO
+///   toolchain = E:/MO2（2.5.2）/nsc-toolchain
+/// 旧实现把 /nsc-toolchain 拼在 basePath 下，导致「还原点」找不到 vanilla 表。
+/// 依次尝试：父目录 → basePath 自身（旧布局兼容），取存在者。
+static QString toolchainRoot(const QString& basePath)
+{
+  QDir inst(basePath);
+  if (inst.cdUp()) {
+    const QString candidate = inst.absoluteFilePath(QStringLiteral("nsc-toolchain"));
+    if (QFileInfo::exists(candidate)) return candidate;
+  }
+  return basePath + QStringLiteral("/nsc-toolchain");
+}
+
 static QString baseTablePath(const QString& basePath, const QString& game)
 {
   const QString g = game.compare(QStringLiteral("NS4"), Qt::CaseInsensitive) == 0
                         ? QStringLiteral("NS4") : QStringLiteral("NSC");
-  return basePath + QStringLiteral("/nsc-toolchain/ParamFiles/") + g +
+  return toolchainRoot(basePath) + QStringLiteral("/ParamFiles/") + g +
          QStringLiteral("/characterSelectParam.xfbin");
 }
 
@@ -539,7 +577,7 @@ static QString vanillaTablePath(const QString& basePath, const QString& game)
 {
   const QString g = game.compare(QStringLiteral("NS4"), Qt::CaseInsensitive) == 0
                         ? QStringLiteral("NS4") : QStringLiteral("NSC");
-  return basePath + QStringLiteral("/nsc-toolchain/ParamFiles/") + g +
+  return toolchainRoot(basePath) + QStringLiteral("/ParamFiles/") + g +
          QStringLiteral("/characterSelectParam_vanilla.xfbin");
 }
 
