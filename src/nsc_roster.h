@@ -116,5 +116,60 @@ bool findFreeSlot(const QSet<QPair<int, int>>& occupied,
                   const QSet<QPair<int, int>>& used,
                   int pages, int lastSlot, int& page, int& slot);
 
+// ============================================================================
+// 招式绑时装（Moveset-on-Costume）
+// ----------------------------------------------------------------------------
+// 把 ADD 忍者招式包的招式（PSP 里的默认忍术/奥义 code）绑定到原版角色的某个
+// 时装槽：生成标准时装模组写到 modsPath，由编译链按作者原生逻辑并入。
+// 不新建忍者槽 —— 原版角色 280 槽不变，多出来的是时装。
+// ============================================================================
+
+/// 一条 PSP（playerSettingParam）记录：一条"招式/形态"。
+struct PspEntry {
+  QByteArray code;          ///< PSP_code（+0x10 相对指针）
+  int pspId = -1;           ///< +0x00
+  int characodeId = -1;     ///< +0x04 CharacodeID（属于哪个角色）
+  int costumeId = -1;       ///< +0x08? 见实现；-1 表示无
+  int mainPspId = -1;       ///< +0x34 主招式集（-1=独立）
+  int refCharacodeId = -1;  ///< +0x38
+  QByteArray jutsu1;        ///< +0x20 相对指针指向的默认忍术 code
+  QByteArray jutsu2;        ///< +0x28 相对指针指向的默认奥义 code
+  int recordOffset = -1;    ///< 记录在文件内的字节偏移（供改写）
+};
+
+/// 读一张 playerSettingParam.bin.xfbin 的所有 PSP 条目。
+QList<PspEntry> readPspTable(const QString& path, QString* err = nullptr);
+
+/// 一个可用的绑定目标：原版角色的一条 PSP + 其角色名（来自 message 表，可能为空）。
+struct CostumeTarget {
+  QByteArray characode;     ///< 原版 code，如 2kks（卡卡西）
+  int characodeId = -1;     ///< 该 code 在 characode 表的 ID
+  int costumeId = 0;        ///< 目标时装槽（0=主角本体，>0=时装）
+  QByteArray name;          ///< 角色显示名（UTF-8，查不到为空）
+};
+
+/// 枚举可作为绑定目标的"原版角色 + 时装槽"。
+/// 从工具链基表 characode.bin.xfbin + playerSettingParam 建立 code↔ID↔名字映射。
+QList<CostumeTarget> listCostumeTargets(const QString& basePath, const QString& game,
+                                        QString* err = nullptr);
+
+/// 绑定结果。
+struct BindResult {
+  QString modDir;           ///< 生成的模组目录（modsPath 下）
+  QString modName;          ///< 模组目录名
+  QStringList messages;     ///< 过程说明
+  QStringList errors;
+  bool ok = false;
+};
+
+/// 把 sourceModDir（ADD 忍者招式包）的招式绑定到 target 的原版角色时装。
+/// 生成一个标准时装模组写入 modsPath，并加到 modlist.txt（启用）。
+/// sourceCharacode: 源招式包对应的角色 code（用于按角色名匹配；为空则用模组名推断）。
+BindResult bindMovesetToCostume(const QString& modsPath, const QString& modlistFile,
+                                const QString& sourceModDir,
+                                const QString& sourceCharacode,
+                                const CostumeTarget& target,
+                                const QString& game);
+
 }  // namespace Roster
 }  // namespace nsc

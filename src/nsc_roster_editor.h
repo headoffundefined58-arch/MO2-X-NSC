@@ -187,6 +187,7 @@ private slots:
   void save();
   void restoreRoster();
   void restoreInitialTable();  // 还原到模组作者预设的初始归属
+  void openMovesetBinder();    // 招式绑时装：ADD 招式包 -> 原版角色时装
   void onPageChanged(int page);
   void onSlotClicked(int slot);
   void onSlotCleared(int slot);

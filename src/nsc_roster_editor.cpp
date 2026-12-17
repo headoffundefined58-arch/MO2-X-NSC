@@ -2,7 +2,11 @@
 
 #include <QApplication>
 #include <QColor>
+#include <QComboBox>
+#include <QDialog>
+#include <QDir>
 #include <QDrag>
+#include <QListWidget>
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
@@ -550,12 +554,15 @@ NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& modsPat
   auto* buttons = new QHBoxLayout();
   auto* restoreBtn = new QPushButton(QStringLiteral("还原点"));
   auto* initialBtn = new QPushButton(QStringLiteral("还原初始表"));
+  auto* bindBtn = new QPushButton(QStringLiteral("招式绑时装"));
   auto* saveBtn = new QPushButton(QStringLiteral("保存分配"));
   restoreBtn->setFont(cjkFontRoster(font()));
   initialBtn->setFont(cjkFontRoster(font()));
+  bindBtn->setFont(cjkFontRoster(font()));
   saveBtn->setFont(cjkFontRoster(font()));
   buttons->addWidget(restoreBtn, 1);
   buttons->addWidget(initialBtn, 1);
+  buttons->addWidget(bindBtn, 1);
   buttons->addWidget(saveBtn, 1);
   root->addLayout(buttons);
 
@@ -573,6 +580,7 @@ NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& modsPat
           this, [this](int) { /* 占位时装点击不改选中角色 */ });
   connect(restoreBtn, &QPushButton::clicked, this, &NscRosterEditor::restoreRoster);
   connect(initialBtn, &QPushButton::clicked, this, &NscRosterEditor::restoreInitialTable);
+  connect(bindBtn, &QPushButton::clicked, this, &NscRosterEditor::openMovesetBinder);
   connect(saveBtn, &QPushButton::clicked, this, &NscRosterEditor::save);
 
   m_iconSource = new IconSource::IconSource(m_modsPath);
@@ -1135,6 +1143,115 @@ void NscRosterEditor::restoreRoster()
   m_pageSpin->setValue(0);
   loadFullList();
   rebuild();
+}
+
+// --- 招式绑时装：源 ADD 招式包 -> 原版角色时装（可多选） ---
+void NscRosterEditor::openMovesetBinder()
+{
+  // 1) 源：当前启用的 ADD 招式包（有 PSP 碎片的模组）
+  const QList<Roster::Entry> adds = Roster::listAddEntries(m_modsPath, m_modlistFile, m_game);
+  QMap<QByteArray, QString> sourceByCode;  // characode -> 显示名
+  for (const Roster::Entry& e : adds) {
+    if (e.code.isEmpty()) continue;
+    const QByteArray base = e.code.split('_').first();
+    if (!sourceByCode.contains(base))
+      sourceByCode.insert(base, QString::fromUtf8(base));
+  }
+  // 也从模组名补充（nsc_mod.json 名字）
+  QStringList sourceNames;
+  for (auto it = sourceByCode.constBegin(); it != sourceByCode.constEnd(); ++it)
+    sourceNames.append(it.value());
+
+  if (sourceNames.isEmpty()) {
+    QMessageBox::information(this, QStringLiteral("招式绑时装"),
+                             QStringLiteral("当前没有启用的 ADD 招式包。"));
+    return;
+  }
+
+  // 2) 目标：原版角色 + 时装槽
+  QString err;
+  const QList<Roster::CostumeTarget> targets =
+      Roster::listCostumeTargets(m_basePath, m_game, &err);
+  if (targets.isEmpty()) {
+    QMessageBox::warning(this, QStringLiteral("招式绑时装"),
+                         QStringLiteral("无法枚举原版角色: ") + err);
+    return;
+  }
+
+  // 3) 对话框
+  QDialog dlg(this);
+  dlg.setWindowTitle(QStringLiteral("招式绑时装 — ADD 招式包 → 原版角色时装"));
+  dlg.setFont(cjkFontRoster(font()));
+  auto* lay = new QVBoxLayout(&dlg);
+  lay->addWidget(new QLabel(QStringLiteral("① 选择源招式包（ADD 忍者）：")));
+  auto* srcList = new QListWidget(&dlg);
+  for (auto sit = sourceByCode.constBegin(); sit != sourceByCode.constEnd(); ++sit) {
+    auto* item = new QListWidgetItem(sit.value());
+    item->setData(Qt::UserRole, sit.key());
+    srcList->addItem(item);
+  }
+  if (srcList->count() > 0) srcList->setCurrentRow(0);
+  lay->addWidget(srcList, 1);
+
+  lay->addWidget(new QLabel(QStringLiteral("② 选择目标原版角色 + 时装槽（可多选）：")));
+  auto* tgtList = new QListWidget(&dlg);
+  tgtList->setSelectionMode(QAbstractItemView::MultiSelection);
+  for (int i = 0; i < targets.size(); ++i) {
+    const Roster::CostumeTarget& t = targets.at(i);
+    QString label = QString::fromUtf8(t.characode);
+    if (!t.name.isEmpty()) label += QStringLiteral("  ") + QString::fromUtf8(t.name);
+    label += QStringLiteral("   [时装 %1]").arg(t.costumeId);
+    auto* item = new QListWidgetItem(label);
+    item->setData(Qt::UserRole, i);
+    tgtList->addItem(item);
+  }
+  lay->addWidget(tgtList, 1);
+
+  auto* btnRow = new QHBoxLayout();
+  auto* okBtn = new QPushButton(QStringLiteral("绑定并生成模组"), &dlg);
+  auto* cancelBtn = new QPushButton(QStringLiteral("取消"), &dlg);
+  btnRow->addWidget(okBtn, 1);
+  btnRow->addWidget(cancelBtn, 1);
+  lay->addLayout(btnRow);
+  connect(cancelBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
+  connect(okBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+
+  if (dlg.exec() != QDialog::Accepted) return;
+  if (!srcList->currentItem() || tgtList->selectedItems().isEmpty()) {
+    QMessageBox::warning(this, QStringLiteral("招式绑时装"),
+                         QStringLiteral("请选源招式包和至少一个目标时装。"));
+    return;
+  }
+
+  const QByteArray srcCode = srcList->currentItem()->data(Qt::UserRole).toByteArray();
+  // 找源模组目录：code 对应的模组根
+  QString srcModDir;
+  for (const Roster::Entry& e : adds) {
+    if (e.code.split('_').first() == srcCode && !e.modDir.isEmpty()) {
+      srcModDir = e.modDir;
+      break;
+    }
+  }
+  if (srcModDir.isEmpty()) {
+    QMessageBox::warning(this, QStringLiteral("招式绑时装"),
+                         QStringLiteral("找不到源模组目录。"));
+    return;
+  }
+
+  QStringList msgs, errs;
+  for (QListWidgetItem* item : tgtList->selectedItems()) {
+    const int idx = item->data(Qt::UserRole).toInt();
+    if (idx < 0 || idx >= targets.size()) continue;
+    Roster::BindResult br = Roster::bindMovesetToCostume(
+        m_modsPath, m_modlistFile, srcModDir,
+        QString::fromUtf8(srcCode), targets.at(idx), m_game);
+    msgs.append(br.messages);
+    errs.append(br.errors);
+  }
+  QString report = msgs.join(QLatin1Char('\n'));
+  if (!errs.isEmpty())
+    report += QStringLiteral("\n\n错误:\n") + errs.join(QLatin1Char('\n'));
+  QMessageBox::information(this, QStringLiteral("招式绑时装完成"), report);
 }
 
 }  // namespace nsc
