@@ -26,7 +26,7 @@
 #include <QPen>
 #include <QPoint>
 #include <QPushButton>
-#include <QRect>
+#include <QSettings>
 #include <QSpinBox>
 #include <QVBoxLayout>
 #include <QMessageBox>
@@ -101,7 +101,7 @@ static DragItem entryFromMime(const QMimeData* md)
 AvatarGrid::AvatarGrid(QWidget* parent) : QWidget(parent)
 {
   setMouseTracking(true);
-  setAcceptDrops(true);  // 占位区也要能接收拖回
+  setAcceptDrops(true);
   setFont(cjkFontRoster(font()));
 }
 
@@ -244,7 +244,7 @@ void AvatarGrid::paintEvent(QPaintEvent*)
 // ---------------------------------------------------------------------------
 PlaceholderGrid::PlaceholderGrid(QWidget* parent) : AvatarGrid(parent)
 {
-  setToolTip(QStringLiteral("拖动 ADD 忍者到左侧游戏槽位即可分配（占用独立忍者槽）"));
+  setToolTip(QStringLiteral("拖动 ADD 忍者到左侧游戏槽位；拖动到时装列表可转为时装形态"));
 }
 
 void PlaceholderGrid::setEntries(
@@ -266,21 +266,16 @@ void PlaceholderGrid::setEntries(
   setTiles(tiles);
 }
 
-DragItem PlaceholderGrid::itemAt(int index) const
-{
-  if (index < 0 || index >= m_tiles.size()) return DragItem{};
-  return m_tiles.at(index).item;
-}
-
 // ---------------------------------------------------------------------------
 // CostumeList
 // ---------------------------------------------------------------------------
-CostumeList::CostumeList(QWidget* parent) : QListWidget(parent)
+CostumeList::CostumeList(ListKind kind, QWidget* parent) : QListWidget(parent)
+  , m_kind(kind)
 {
   setAcceptDrops(true);
   setDragDropMode(QAbstractItemView::DragDrop);
   setFont(cjkFontRoster(font()));
-  setToolTip(QStringLiteral("拖入忍者/时装追加为当前格的服装；也可拖出"));
+  setToolTip(QStringLiteral("同列表内拖动可排序；跨列表拖动可转独立槽或时装"));
 }
 
 void CostumeList::setItems(const QVector<DragItem>& items, const QVector<QPixmap>& icons)
@@ -304,7 +299,7 @@ void CostumeList::startDrag()
   const int row = currentRow();
   if (row < 0 || row >= m_items.size()) return;
   DragItem it = m_items.at(row);
-  it.from = ListKind::SlotCostumes;
+  it.from = m_kind;
   QMimeData* md = mimeFor(it, QString::fromUtf8(it.code));
   QDrag drag(this);
   drag.setMimeData(md);
@@ -326,11 +321,15 @@ void CostumeList::dragMoveEvent(QDragMoveEvent* e)
 void CostumeList::dropEvent(QDropEvent* e)
 {
   if (!hasEntryMime(e->mimeData())) return;
-  emit itemDropped(entryFromMime(e->mimeData()));
+  const DragItem item = entryFromMime(e->mimeData());
+  QListWidgetItem* hit = itemAt(e->position().toPoint());
+  const int row = hit ? row(hit) : -1;
+  const DragItem target = (row >= 0 && row < m_items.size()) ? m_items.at(row) : DragItem{};
+  emit itemDropped(item);
+  emit itemDroppedOn(item, target);
   e->acceptProposedAction();
 }
 
-// QListWidget 拖拽起点：覆盖 mouseMoveEvent 触发 startDrag。
 void CostumeList::mouseMoveEvent(QMouseEvent* e)
 {
   QListWidget::mouseMoveEvent(e);
@@ -394,7 +393,7 @@ void GameSlots::mouseMoveEvent(QMouseEvent* e)
     return;
   const Cell& c = m_cells.at(m_pressedSlot);
   if (c.items.isEmpty()) return;
-  DragItem it = c.items.first();  // 本体拖出（同列重排/跨列转换）
+  DragItem it = c.items.first();
   it.from = ListKind::GameSlots;
   QMimeData* md = mimeFor(it, QString::fromUtf8(it.code));
   QDrag drag(this);
@@ -473,7 +472,7 @@ void GameSlots::paintEvent(QPaintEvent*)
 }
 
 // ---------------------------------------------------------------------------
-// NscRosterEditor — 忠实移植原版 CharacterRosterEditorViewModel
+// NscRosterEditor — 完整移植原版 CharacterRosterEditorViewModel
 // ---------------------------------------------------------------------------
 NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& modsPath,
                                  const QString& modlistFile, const QString& game,
@@ -483,29 +482,34 @@ NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& modsPat
 {
   setWindowTitle(QStringLiteral("Character Roster Editor  [%1]").arg(game));
   setModal(false);
-  resize(1320, 940);
+  resize(1720, 940);
   setFont(cjkFontRoster(font()));
 
   auto* root = new QVBoxLayout(this);
   auto* columns = new QHBoxLayout();
   m_slots = new GameSlots();
-  m_slotCostumes = new CostumeList();
+  m_slotCostumes = new CostumeList(ListKind::SlotCostumes);
   m_placeholders = new PlaceholderGrid();
-  m_slotCostumes->setFont(cjkFontRoster(font()));
-  m_slotCostumes->setMinimumWidth(260);
-  m_placeholders->setMinimumWidth(340);
+  m_placeholderCostumes = new CostumeList(ListKind::PlaceholderCostumes);
 
-  auto addColumn = [&](QWidget* w, const QString& title) {
+  m_slotCostumes->setFont(cjkFontRoster(font()));
+  m_slotCostumes->setMinimumWidth(240);
+  m_placeholders->setMinimumWidth(330);
+  m_placeholderCostumes->setFont(cjkFontRoster(font()));
+  m_placeholderCostumes->setMinimumWidth(240);
+
+  auto addColumn = [&](QWidget* w, const QString& title, int stretch) {
     auto* box = new QVBoxLayout();
     auto* label = new QLabel(title);
     label->setFont(cjkFontRoster(font()));
     box->addWidget(label);
     box->addWidget(w, 1);
-    columns->addLayout(box, 1);
+    columns->addLayout(box, stretch);
   };
-  addColumn(m_slots, QStringLiteral("游戏槽位"));
-  addColumn(m_slotCostumes, QStringLiteral("时装列表"));
-  addColumn(m_placeholders, QStringLiteral("ADD 忍者（未分配）"));
+  addColumn(m_slots, QStringLiteral("游戏槽位（当前页）"), 1);
+  addColumn(m_slotCostumes, QStringLiteral("槽位时装（选中格）"), 1);
+  addColumn(m_placeholders, QStringLiteral("ADD 忍者（未分配）"), 1);
+  addColumn(m_placeholderCostumes, QStringLiteral("占位忍者时装"), 1);
   root->addLayout(columns, 1);
 
   auto* pageRow = new QHBoxLayout();
@@ -526,19 +530,15 @@ NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& modsPat
   auto* restoreBtn = new QPushButton(QStringLiteral("还原点"));
   auto* initialBtn = new QPushButton(QStringLiteral("还原初始表"));
   auto* saveBtn = new QPushButton(QStringLiteral("保存分配"));
-  refreshBtn->setFont(cjkFontRoster(font()));
-  restoreBtn->setFont(cjkFontRoster(font()));
-  initialBtn->setFont(cjkFontRoster(font()));
-  saveBtn->setFont(cjkFontRoster(font()));
-  refreshBtn->setToolTip(QStringLiteral("在 MO2 里增删/禁用模组后点此，待分配列表会即时更新"));
-  buttons->addWidget(refreshBtn, 1);
-  buttons->addWidget(restoreBtn, 1);
-  buttons->addWidget(initialBtn, 1);
-  buttons->addWidget(saveBtn, 1);
+  for (auto* b : {refreshBtn, restoreBtn, initialBtn, saveBtn}) {
+    b->setFont(cjkFontRoster(font()));
+    buttons->addWidget(b, 1);
+  }
+  refreshBtn->setToolTip(QStringLiteral("在 MO2 里增删/禁用模组后点此，待分配列表即时更新"));
   root->addLayout(buttons);
 
   auto* hint = new QLabel(QStringLiteral(
-      "操作：把右侧 ADD 忍者拖到左侧游戏槽位占用独立忍者槽；改完点「保存分配」，再到游戏内重新编译生效。"));
+      "操作：同列拖动排序；跨列拖动可把忍者变时装、把时装提为独立槽；改完点「保存分配」，再到游戏内重新编译生效。"));
   hint->setFont(cjkFontRoster(font()));
   hint->setWordWrap(true);
   root->addWidget(hint);
@@ -548,16 +548,17 @@ NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& modsPat
   connect(m_slots, &GameSlots::slotClicked, this, &NscRosterEditor::onSlotClicked);
   connect(m_slots, &GameSlots::slotCleared, this, &NscRosterEditor::onSlotCleared);
   connect(m_slots, &GameSlots::itemDropped, this, &NscRosterEditor::onGameSlotDrop);
-  connect(m_slotCostumes, &CostumeList::itemDropped, this, &NscRosterEditor::onSlotCostumeDrop);
+  connect(m_slotCostumes, &CostumeList::itemDroppedOn, this, &NscRosterEditor::onSlotCostumeDrop);
   connect(m_placeholders, &PlaceholderGrid::clicked, this, &NscRosterEditor::onPlaceholderClicked);
   connect(m_placeholders, &AvatarGrid::itemDropped, this, &NscRosterEditor::onPlaceholderDrop);
+  connect(m_placeholderCostumes, &CostumeList::itemDroppedOn,
+          this, &NscRosterEditor::onPlaceholderCostumeDrop);
   connect(refreshBtn, &QPushButton::clicked, this, &NscRosterEditor::refreshList);
   connect(restoreBtn, &QPushButton::clicked, this, &NscRosterEditor::restoreRoster);
   connect(initialBtn, &QPushButton::clicked, this, &NscRosterEditor::restoreInitialTable);
   connect(saveBtn, &QPushButton::clicked, this, &NscRosterEditor::save);
 
   m_iconSource = new IconSource::IconSource(m_modsPath);
-
   loadFullList();
   rebuild();
 }
@@ -565,7 +566,6 @@ NscRosterEditor::NscRosterEditor(const QString& basePath, const QString& modsPat
 void NscRosterEditor::showEvent(QShowEvent* e)
 {
   QDialog::showEvent(e);
-  // 每次显示都重新扫描 modlist.txt：MO2 里增删/禁用模组后即时反映。
   refreshList();
 }
 
@@ -575,6 +575,7 @@ void NscRosterEditor::refreshList()
   m_currentPage = 0;
   m_selectedSlot = 1;
   m_selectedPhIndex = -1;
+  m_selectedPhSlot = -1;
   loadFullList();
   rebuild();
 }
@@ -593,8 +594,6 @@ QList<int> NscRosterEditor::gameRowIndices(int page) const
 QList<int> NscRosterEditor::placeholderIndices() const
 {
   QList<int> out;
-  // 原版按整条记录去重：同一 code 可能在不同 slot 各占一个占位角色，
-  // 只按 code 去重会把它们错误折叠成一个。
   QSet<QByteArray> seen;
   for (int i = 0; i < m_fullList.size(); ++i) {
     const auto& r = m_fullList.at(i);
@@ -614,6 +613,17 @@ QList<int> NscRosterEditor::slotCostumeIndices(int page, int slot) const
   for (int i = 0; i < m_fullList.size(); ++i) {
     const auto& r = m_fullList.at(i);
     if (r.page == page && r.slot == slot && r.costume != 0) out.append(i);
+  }
+  return out;
+}
+
+QList<int> NscRosterEditor::placeholderCostumeIndices(int slot) const
+{
+  QList<int> out;
+  if (slot < 1) return out;
+  for (int i = 0; i < m_fullList.size(); ++i) {
+    const auto& r = m_fullList.at(i);
+    if (r.page < 0 && r.slot == slot && r.costume != 0) out.append(i);
   }
   return out;
 }
@@ -646,12 +656,21 @@ int NscRosterEditor::lastSlotOnPage(int page) const
   return mx > 0 ? mx : 1;
 }
 
+void NscRosterEditor::sortFullList()
+{
+  std::stable_sort(m_fullList.begin(), m_fullList.end(),
+                   [](const RosterEntry& a, const RosterEntry& b) {
+                     if (a.page != b.page) return a.page < b.page;
+                     if (a.slot != b.slot) return a.slot < b.slot;
+                     return a.costume < b.costume;
+                   });
+}
+
 // --- 原版 ReplaceSlots ---
 void NscRosterEditor::replaceSlots(int sourcePage, int sourceSlot,
                                    int targetPage, int targetSlot)
 {
   if (sourcePage == targetPage && targetSlot != -1 && targetSlot != sourceSlot) {
-    // 同页重排：交换两个 slot 的所有记录（含服装）。
     for (auto& r : m_fullList) {
       if (r.page == sourcePage && r.slot == sourceSlot) r.slot = -1000;
       else if (r.page == targetPage && r.slot == targetSlot) r.slot = -2000;
@@ -661,7 +680,6 @@ void NscRosterEditor::replaceSlots(int sourcePage, int sourceSlot,
       else if (r.page == targetPage && r.slot == -2000) r.slot = sourceSlot;
     }
   } else {
-    // 跨页/跨区：把整组移到 targetPage 的空闲 slot；若目标是有效 slot 则转为服装。
     const int freeSlot = freeSlotOnPage(targetPage);
     int dstSlot = freeSlot;
     int dstCostume = 0;
@@ -673,23 +691,18 @@ void NscRosterEditor::replaceSlots(int sourcePage, int sourceSlot,
           maxCostume = r.costume;
       dstCostume = maxCostume + 1;
     }
-    bool first = true;
+    int nextCostume = dstCostume;
     for (auto& r : m_fullList) {
       if (r.page == sourcePage && r.slot == sourceSlot) {
-        if (first) { r.page = targetPage; r.slot = dstSlot; r.costume = dstCostume; first = false; }
-        else { r.page = targetPage; r.slot = dstSlot; /* 其余保留各自 costume */ }
+        r.page = targetPage;
+        r.slot = dstSlot;
+        r.costume = nextCostume++;  // 多记录同组时依次编号，避免撞 costume
       }
     }
-    // 压缩源页后续 slot。
     for (auto& r : m_fullList)
       if (r.page == sourcePage && r.slot > sourceSlot && r.costume == 0) --r.slot;
   }
-  std::stable_sort(m_fullList.begin(), m_fullList.end(),
-                   [](const RosterEntry& a, const RosterEntry& b) {
-                     if (a.page != b.page) return a.page < b.page;
-                     if (a.slot != b.slot) return a.slot < b.slot;
-                     return a.costume < b.costume;
-                   });
+  sortFullList();
 }
 
 // --- 原版 MoveOnlyBaseCostume：整组移到目标页的空闲 slot ---
@@ -700,12 +713,7 @@ void NscRosterEditor::moveOnlyBaseCostume(int sourcePage, int sourceSlot, int ta
     if (r.page == sourcePage && r.slot == sourceSlot) { r.page = targetPage; r.slot = freeSlot; }
   for (auto& r : m_fullList)
     if (r.page == sourcePage && r.slot > sourceSlot) --r.slot;
-  std::stable_sort(m_fullList.begin(), m_fullList.end(),
-                   [](const RosterEntry& a, const RosterEntry& b) {
-                     if (a.page != b.page) return a.page < b.page;
-                     if (a.slot != b.slot) return a.slot < b.slot;
-                     return a.costume < b.costume;
-                   });
+  sortFullList();
 }
 
 // --- 原版 ConvertCostumeToSlot：把某服装提成独立槽 ---
@@ -719,12 +727,7 @@ void NscRosterEditor::convertCostumeToSlot(int page, int slot, int costume, int 
       break;
     }
   }
-  std::stable_sort(m_fullList.begin(), m_fullList.end(),
-                   [](const RosterEntry& a, const RosterEntry& b) {
-                     if (a.page != b.page) return a.page < b.page;
-                     if (a.slot != b.slot) return a.slot < b.slot;
-                     return a.costume < b.costume;
-                   });
+  sortFullList();
 }
 
 // --- 原版 SwapCostumeIndices ---
@@ -739,27 +742,57 @@ void NscRosterEditor::swapCostumeIndices(int page, int slot, int c1, int c2)
   }
   for (auto& r : m_fullList)
     if (r.page == page && r.slot == slot && r.costume == -999) r.costume = c2;
-  std::stable_sort(m_fullList.begin(), m_fullList.end(),
-                   [](const RosterEntry& a, const RosterEntry& b) {
-                     if (a.page != b.page) return a.page < b.page;
-                     if (a.slot != b.slot) return a.slot < b.slot;
-                     return a.costume < b.costume;
-                   });
+  sortFullList();
+}
+
+// --- 把一条记录追加为目标槽的下一个时装序号 ---
+void NscRosterEditor::appendAsCostume(int srcPage, int srcSlot, int srcCostume,
+                                      int dstPage, int dstSlot)
+{
+  int maxC = 0;
+  for (const auto& r : m_fullList)
+    if (r.page == dstPage && r.slot == dstSlot && r.costume > maxC) maxC = r.costume;
+  for (auto& r : m_fullList) {
+    if (r.page == srcPage && r.slot == srcSlot && r.costume == srcCostume) {
+      r.page = dstPage;
+      r.slot = dstSlot;
+      r.costume = maxC + 1;
+      break;
+    }
+  }
+  sortFullList();
 }
 
 // --- LoadModList：读基准表 + 只保留「原版 + 当前启用 ADD」的记录 ---
 // 实时性：每次调用都重新扫 modlist.txt（启用的 ADD）与基准表。
 // 基准表里凡是既不属于内嵌完整原版表、又不属于当前启用 ADD 的 code，
-// 一律视为「已删除/禁用 ADD 的历史残留」丢弃，不再出现在游戏槽位或待分配区。
+// 一律视为「已删除/禁用 ADD 的历史残留」丢弃。
+// ADD 只在 ini 存在显式 Page/Slot 时落到真实页；否则进占位区。
 void NscRosterEditor::loadFullList()
 {
   m_fullList.clear();
   m_meta.clear();
 
-  // 当前启用的 ADD 模组（listAddEntries 内部按 modlist.txt 的 '+' 过滤）——
-  // 这是「有效 ADD code」的唯一权威来源。
   const QList<Roster::Entry> adds = Roster::listAddEntries(m_modsPath, m_modlistFile, m_game);
+  const bool ns4 = m_game.compare(QStringLiteral("NS4"), Qt::CaseInsensitive) == 0;
+
+  // 显式分配判定：QSettings 读 ini 的 [code] Page/Slot；没有就是作者预设/未分配。
+  QMap<QString, QMap<QString, bool>> explicitByIni;
+  for (const auto& e : adds) {
+    if (e.iniPath.isEmpty()) continue;
+    auto& m = explicitByIni[e.iniPath];
+    const QString grp = QString::fromUtf8(e.code);
+    QSettings ini(e.iniPath, QSettings::IniFormat);
+    const bool has = (ini.contains(grp + QStringLiteral("/Page")) &&
+                      ini.contains(grp + QStringLiteral("/Slot"))) ||
+                     (ini.contains(grp + QStringLiteral("/Page_NS4")) &&
+                      ini.contains(grp + QStringLiteral("/Slot_NS4")));
+    m.insert(grp.toLower(), has);
+  }
+
   QSet<QByteArray> enabledAddCodes;
+  QMap<QString, int> phSlotByIni;
+  int nextPhSlot = 1;
   for (const auto& e : adds) {
     const QByteArray key = e.code.toLower().trimmed();
     enabledAddCodes.insert(key);
@@ -767,7 +800,6 @@ void NscRosterEditor::loadFullList()
     if (meta.modDir.isEmpty()) {
       meta.modDir = e.modDir;
       meta.iniPath = e.iniPath;
-      // 头像优先级：画廊 cache 的 mod_icon.png（用户指定来源）→ 模组 charicon 兜底。
       if (!e.modIcon.isEmpty()) {
         QPixmap pm(e.modIcon);
         if (!pm.isNull()) meta.icon = pm;
@@ -777,10 +809,26 @@ void NscRosterEditor::loadFullList()
         if (!png.isEmpty()) meta.icon.loadFromData(png, "PNG");
       }
     }
+
+    RosterEntry ne;
+    ne.code = e.code;
+    const bool explicitAssign = explicitByIni.value(e.iniPath)
+                                    .value(QString::fromUtf8(e.code).toLower(), false);
+    if (explicitAssign && e.page >= 0 && e.slot >= 1) {
+      ne.page = e.page;
+      ne.slot = e.slot;
+      ne.costume = e.costume >= 0 ? e.costume : 0;
+    } else {
+      int ps = phSlotByIni.value(e.iniPath, -1);
+      if (ps < 0) { ps = nextPhSlot++; phSlotByIni.insert(e.iniPath, ps); }
+      ne.page = -1;
+      ne.slot = ps;
+      // 作者原版逻辑：NS4 CSP 的 CostumeIndex 从 1 起，占位区改成从 0 起。
+      ne.costume = e.costume > 0 ? (ns4 ? e.costume - 1 : e.costume) : 0;
+    }
+    m_fullList.append(ne);
   }
 
-  // 原版 code 白名单：内嵌完整 NSC/NS4 表（不随基准表被写脏）。
-  // 若因资源缺失读不到，则跳过过滤，避免误删全部原版。
   const QList<Roster::VanillaRow> vanilla = Roster::vanillaRows(m_game);
   QSet<QByteArray> vanillaCodes;
   for (const auto& v : vanilla) vanillaCodes.insert(v.code.toLower().trimmed());
@@ -791,39 +839,13 @@ void NscRosterEditor::loadFullList()
   QSet<QByteArray> known;
   for (const auto& r : rows) {
     const QByteArray key = r.code.toLower().trimmed();
-    if (!vanillaCodes.isEmpty() &&
-        !vanillaCodes.contains(key) && !enabledAddCodes.contains(key))
-      continue;  // 已删除/禁用 ADD 的残留坐标，丢弃
+    if (enabledAddCodes.contains(key)) continue;  // ADD 用上面的权威坐标
+    if (!vanillaCodes.isEmpty() && !vanillaCodes.contains(key)) continue;
     m_fullList.append(RosterEntry{r.code, r.page, r.slot, r.costume});
     known.insert(key);
   }
-
-  // 基准表里没有的启用 ADD（新装模组）：按作者 ini 的显式坐标落位，
-  // 没写分配才落占位区。
-  for (const auto& e : adds) {
-    const QByteArray key = e.code.toLower().trimmed();
-    if (known.contains(key)) continue;
-    RosterEntry ne;
-    ne.code = e.code;
-    if (e.page >= 0 && e.slot >= 1) {
-      ne.page = e.page;
-      ne.slot = e.slot;
-      ne.costume = e.costume >= 0 ? e.costume : 0;
-    } else {
-      ne.page = -1;
-      ne.slot = freeSlotOnPage(-1) + m_meta.size();
-      ne.costume = e.costume >= 0 ? e.costume : 0;
-    }
-    m_fullList.append(ne);
-    known.insert(key);
-  }
-
-  std::stable_sort(m_fullList.begin(), m_fullList.end(),
-                   [](const RosterEntry& a, const RosterEntry& b) {
-                     if (a.page != b.page) return a.page < b.page;
-                     if (a.slot != b.slot) return a.slot < b.slot;
-                     return a.costume < b.costume;
-                   });
+  Q_UNUSED(known);
+  sortFullList();
 }
 
 QPixmap NscRosterEditor::iconFor(const RosterEntry& e) const
@@ -847,7 +869,7 @@ QPixmap NscRosterEditor::iconForMod(const RosterEntry& e) const
   QPixmap pm = iconFor(e);
   const auto it = m_meta.constFind(key);
   if (it != m_meta.constEnd() && !it.value().icon.isNull())
-    pm = it.value().icon;  // 模组真实头像（charicon XFBIN 提取）
+    pm = it.value().icon;
   return pm;
 }
 
@@ -862,6 +884,7 @@ void NscRosterEditor::rebuild()
   rebuildSlots();
   rebuildSlotCostumes();
   rebuildPlaceholders();
+  rebuildPlaceholderCostumes();
 }
 
 void NscRosterEditor::rebuildSlots()
@@ -869,6 +892,7 @@ void NscRosterEditor::rebuildSlots()
   QVector<GameSlots::Cell> cells(25);
   for (const int idx : gameRowIndices(m_currentPage)) {
     const RosterEntry& body = m_fullList.at(idx);
+    if (body.slot < 1 || body.slot > 24) continue;
     GameSlots::Cell& cell = cells[body.slot];
     cell.items.append(dragItemFor(idx, ListKind::GameSlots));
     cell.icons.append(iconForMod(body));
@@ -902,17 +926,27 @@ void NscRosterEditor::rebuildPlaceholders()
     const RosterEntry& body = m_fullList.at(idx);
     QVector<DragItem> items;
     items.append(dragItemFor(idx, ListKind::Placeholders));
-    // 统计该 ADD 忍者自带的时装数，仅用于角标 ×N；整组落槽按 slot 匹配。
     for (int k = 0; k < m_fullList.size(); ++k) {
       const RosterEntry& r = m_fullList.at(k);
       if (r.page < 0 && r.slot == body.slot && r.costume != 0)
-        items.append(dragItemFor(k, ListKind::Placeholders));
+        items.append(dragItemFor(k, ListKind::PlaceholderCostumes));
     }
     groups.append(qMakePair(body, items));
     icons.append(iconForMod(body));
   }
   m_placeholders->setEntries(groups, icons);
   m_placeholders->setSelected(m_selectedPhIndex);
+}
+
+void NscRosterEditor::rebuildPlaceholderCostumes()
+{
+  QVector<DragItem> items;
+  QVector<QPixmap> icons;
+  for (const int idx : placeholderCostumeIndices(m_selectedPhSlot)) {
+    items.append(dragItemFor(idx, ListKind::PlaceholderCostumes));
+    icons.append(iconForMod(m_fullList.at(idx)));
+  }
+  m_placeholderCostumes->setItems(items, icons);
 }
 
 // --- 交互槽 ---
@@ -932,10 +966,11 @@ void NscRosterEditor::onSlotClicked(int slot)
 
 void NscRosterEditor::onSlotCleared(int slot)
 {
-  // 双击清空：整组移到占位区（等价 MoveOnlyBaseCostume(page, slot, -1)）。
   for (int i = 0; i < m_fullList.size(); ++i) {
-    if (m_fullList.at(i).page == m_currentPage && m_fullList.at(i).slot == slot)
+    if (m_fullList.at(i).page == m_currentPage && m_fullList.at(i).slot == slot) {
       moveOnlyBaseCostume(m_currentPage, slot, -1);
+      break;
+    }
   }
   rebuild();
 }
@@ -943,57 +978,51 @@ void NscRosterEditor::onSlotCleared(int slot)
 void NscRosterEditor::onPlaceholderClicked(int index)
 {
   m_selectedPhIndex = index;
+  const QList<int> ph = placeholderIndices();
+  m_selectedPhSlot = (index >= 0 && index < ph.size())
+                         ? m_fullList.at(ph.at(index)).slot : -1;
+  rebuildPlaceholderCostumes();
 }
 
 // 原版 LBoxSort_OnDrop 的完整 16 分支，按 (from, target) 分派。
 void NscRosterEditor::onGameSlotDrop(int slot, DragItem item)
 {
   const int page = m_currentPage;
-  const int sPage = item.page, sSlot = item.slot;
-
   switch (item.from) {
     case ListKind::GameSlots:
-      replaceSlots(page, sSlot, page, slot);  // 同列重排
+      replaceSlots(page, item.slot, page, slot);
       break;
     case ListKind::Placeholders:
-      // ADD 忍者 -> 游戏槽：整组（本体+自带时装）落到目标槽之前的空位，
-      // 作为独立忍者占槽（281+），不再变成目标角色的时装形态。
-      moveOnlyBaseCostume(sPage, sSlot, page);
+      moveOnlyBaseCostume(item.page, item.slot, page);
       break;
     case ListKind::SlotCostumes:
-      convertCostumeToSlot(sPage, sSlot, item.costume, page);  // 服装提成独立槽
+    case ListKind::PlaceholderCostumes:
+      convertCostumeToSlot(item.page, item.slot, item.costume, page);
       break;
   }
   m_selectedSlot = slot;
   rebuild();
 }
 
-void NscRosterEditor::onSlotCostumeDrop(DragItem item)
+void NscRosterEditor::onSlotCostumeDrop(DragItem item, DragItem target)
 {
   const int page = m_currentPage;
   const int slot = m_selectedSlot;
   switch (item.from) {
-    case ListKind::Placeholders:
-      // 明确禁止：ADD 忍者不能变成原版角色的时装形态。
-      QMessageBox::information(
-          this, QStringLiteral("不支持的操作"),
-          QStringLiteral("ADD 忍者请拖到左侧「游戏槽位」占用独立忍者槽，\n"
-                         "不要拖进时装列表（不做时装形态）。"));
-      return;
     case ListKind::GameSlots:
-      replaceSlots(page, item.slot, page, slot);  // 原版角色重排
+      if (item.slot != slot) replaceSlots(page, item.slot, page, slot);
       break;
-    case ListKind::SlotCostumes: {
-      // 同一角色的时装顺序调整 -> 目标槽的 max+1
-      int maxC = 0;
-      for (const auto& r : m_fullList)
-        if (r.page == page && r.slot == slot && r.costume > maxC) maxC = r.costume;
-      for (auto& r : m_fullList)
-        if (r.page == item.page && r.slot == item.slot && r.costume == item.costume) {
-          r.page = page; r.slot = slot; r.costume = maxC + 1; break;
-        }
+    case ListKind::Placeholders:
+      replaceSlots(item.page, item.slot, page, slot);
       break;
-    }
+    case ListKind::SlotCostumes:
+    case ListKind::PlaceholderCostumes:
+      if (item.page == page && item.slot == slot && target.costume > 0 &&
+          target.costume != item.costume)
+        swapCostumeIndices(page, slot, item.costume, target.costume);
+      else
+        appendAsCostume(item.page, item.slot, item.costume, page, slot);
+      break;
   }
   rebuild();
 }
@@ -1002,13 +1031,41 @@ void NscRosterEditor::onPlaceholderDrop(DragItem item)
 {
   switch (item.from) {
     case ListKind::GameSlots:
-      moveOnlyBaseCostume(item.page, item.slot, -1);  // 游戏槽 -> ADD 未分配区
+      moveOnlyBaseCostume(item.page, item.slot, -1);
       break;
     case ListKind::Placeholders:
-      replaceSlots(item.page, item.slot, -1, -1);  // 占位同列重排
+      replaceSlots(item.page, item.slot, -1, -1);
       break;
     case ListKind::SlotCostumes:
-      convertCostumeToSlot(item.page, item.slot, item.costume, -1);  // 服装提成独立槽
+    case ListKind::PlaceholderCostumes:
+      convertCostumeToSlot(item.page, item.slot, item.costume, -1);
+      break;
+  }
+  rebuild();
+}
+
+void NscRosterEditor::onPlaceholderCostumeDrop(DragItem item, DragItem target)
+{
+  const int slot = m_selectedPhSlot;
+  if (slot < 1) {
+    QMessageBox::information(this, QStringLiteral("操作提示"),
+                             QStringLiteral("请先在「ADD 忍者（未分配）」里选中一个角色。"));
+    return;
+  }
+  switch (item.from) {
+    case ListKind::GameSlots:
+      replaceSlots(item.page, item.slot, -1, slot);
+      break;
+    case ListKind::Placeholders:
+      replaceSlots(item.page, item.slot, -1, slot);
+      break;
+    case ListKind::SlotCostumes:
+    case ListKind::PlaceholderCostumes:
+      if (item.page == -1 && item.slot == slot && target.costume > 0 &&
+          target.costume != item.costume)
+        swapCostumeIndices(-1, slot, item.costume, target.costume);
+      else
+        appendAsCostume(item.page, item.slot, item.costume, -1, slot);
       break;
   }
   rebuild();
@@ -1018,32 +1075,55 @@ void NscRosterEditor::onPlaceholderDrop(DragItem item)
 void NscRosterEditor::save()
 {
   QStringList errs;
+
+  // 撞槽校验：同一个 (page,slot,costume) 只能有一条记录。
+  QSet<QByteArray> seen;
+  for (const auto& r : m_fullList) {
+    if (r.page < 0 || r.slot < 1) continue;  // 占位区不写回
+    const QByteArray k = QByteArray::number(r.page) + ':' +
+                         QByteArray::number(r.slot) + ':' +
+                         QByteArray::number(r.costume);
+    if (seen.contains(k)) {
+      QMessageBox::warning(this, QStringLiteral("无法保存"),
+                           QStringLiteral("检测到重复槽位：第 %1 页 第 %2 格 时装 %3。\n"
+                                          "请先拖动错开再保存。")
+                               .arg(r.page).arg(r.slot).arg(r.costume));
+      return;
+    }
+    seen.insert(k);
+  }
+
   const QList<Roster::Entry> adds = Roster::listAddEntries(m_modsPath, m_modlistFile, m_game);
 
   QMap<QString, QList<QPair<QByteArray, Roster::Assign>>> byIni;
+  QMap<QString, Roster::Assign> costumeIni;
   for (const auto& e : adds) {
     if (e.iniPath.isEmpty()) continue;
     const QByteArray key = e.code.toLower();
-    const int idx = findIndex(-9999, -9999, -9999);  // 占位：按 code 直接查
-    Q_UNUSED(idx);
-    // 按 code 在 fullList 里找当前坐标。
     for (const auto& r : m_fullList) {
       if (r.code.toLower() != key) continue;
       Roster::Assign a;
       a.page = r.page;
       a.slot = r.slot;
       a.costume = r.costume;
-      byIni[e.iniPath].append(qMakePair(e.code, a));
+      if (!Roster::modCharacode(e.iniPath).isEmpty()) {
+        costumeIni.insert(e.iniPath, a);  // ADD 时装：作者格式写 [ModManager]
+      } else if (r.costume == 0 || !costumeIni.contains(e.iniPath)) {
+        byIni[e.iniPath].append(qMakePair(e.code, a));
+      }
       break;
     }
   }
+
   for (auto it = byIni.constBegin(); it != byIni.constEnd(); ++it) {
     QString err;
     if (!Roster::writeAssignments(it.key(), it.value(), m_game, &err)) errs.append(err);
   }
+  for (auto it = costumeIni.constBegin(); it != costumeIni.constEnd(); ++it) {
+    QString err;
+    if (!Roster::writeCostumeAssignment(it.key(), it.value(), &err)) errs.append(err);
+  }
 
-  // 整表写回基准表：只写已分配到真实页(page>=0)的记录。
-  // 占位区(page=-1)是编辑器临时区，绝不能写回——P7 曾被占位记录污染成空位。
   {
     QList<Roster::VanillaRow> out;
     for (const auto& r : m_fullList) {
@@ -1061,7 +1141,7 @@ void NscRosterEditor::save()
   QMessageBox::information(this, QStringLiteral("已保存"), QStringLiteral("名单已保存。"));
 }
 
-// --- 还原初始表：把 ADD 归属恢复成模组作者预设（CSP 碎片原始坐标）---
+// --- 还原初始表：把 ADD 归属恢复成模组作者预设 ---
 void NscRosterEditor::restoreInitialTable()
 {
   const auto ans = QMessageBox::question(
@@ -1077,10 +1157,7 @@ void NscRosterEditor::restoreInitialTable()
   else
     QMessageBox::information(this, QStringLiteral("已还原"),
                              QStringLiteral("已恢复 %1 个模组的作者预设归属。").arg(n));
-
-  m_pageSpin->setValue(0);
-  loadFullList();
-  rebuild();
+  refreshList();
 }
 
 // --- RestoreRoster：vanilla 覆盖 + 所有 mod EnableRosterChange=false ---
@@ -1104,10 +1181,7 @@ void NscRosterEditor::restoreRoster()
     QMessageBox::warning(this, QStringLiteral("还原失败"), errs.join(QLatin1Char('\n')));
   else
     QMessageBox::information(this, QStringLiteral("已还原"), QStringLiteral("名单已还原。"));
-
-  m_pageSpin->setValue(0);
-  loadFullList();
-  rebuild();
+  refreshList();
 }
 
 }  // namespace nsc
