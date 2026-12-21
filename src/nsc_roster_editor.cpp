@@ -323,8 +323,8 @@ void CostumeList::dropEvent(QDropEvent* e)
   if (!hasEntryMime(e->mimeData())) return;
   const DragItem item = entryFromMime(e->mimeData());
   QListWidgetItem* hit = itemAt(e->position().toPoint());
-  const int row = hit ? row(hit) : -1;
-  const DragItem target = (row >= 0 && row < m_items.size()) ? m_items.at(row) : DragItem{};
+  const int targetRow = hit ? row(hit) : -1;
+  const DragItem target = (targetRow >= 0 && targetRow < m_items.size()) ? m_items.at(targetRow) : DragItem{};
   emit itemDropped(item);
   emit itemDroppedOn(item, target);
   e->acceptProposedAction();
