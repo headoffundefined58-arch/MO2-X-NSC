@@ -357,6 +357,61 @@ bool findAssetChain(const QString& modDir, AssetChain& out)
   return true;
 }
 
+/// 舞台模组（Stages/<name>/stage_config.ini）：
+/// 把 Stages/<name>/data 的内容（stage/*.xfbin、message/...）展平到 mod 根，
+/// 避免散铺后多出一层 data/；展示资产（stage_config.ini / stage_preview.png /
+/// stage_icon.dds）提到 mod 根，供画廊 cache harvest。
+/// 目标与 Resources/Files/data 一致：mod 根 == 游戏 data。
+void normalizeStageMod(const QString& modDir, const QString& backupRoot,
+                       QStringList& actions)
+{
+  const QString stages = childDir(modDir, QStringLiteral("Stages"));
+  if (stages.isEmpty()) return;
+
+  // 每个含 stage_config.ini 的目录就是一个舞台工作区（可能多个舞台）。
+  QStringList workDirs;
+  QDirIterator cfg(stages, QStringList{QStringLiteral("stage_config.ini")},
+                   QDir::Files | QDir::Hidden | QDir::System,
+                   QDirIterator::Subdirectories);
+  while (cfg.hasNext()) {
+    const QString wd = QFileInfo(cfg.next()).absolutePath();
+    if (!workDirs.contains(wd)) workDirs.append(wd);
+  }
+  if (workDirs.isEmpty()) return;
+
+  const QStringList liftNames{QStringLiteral("stage_config.ini"),
+                              QStringLiteral("stage_preview.png"),
+                              QStringLiteral("stage_icon.dds")};
+  for (const QString& wd : workDirs) {
+    // 1) data/ 内容展平到 mod 根：data/stage -> stage/, data/message -> message/
+    const QString data = childDir(wd, QStringLiteral("data"));
+    if (!data.isEmpty()) {
+      actions.append(QStringLiteral("stage data ") +
+                     QDir(modDir).relativeFilePath(data) +
+                     QStringLiteral("/ -> mod root"));
+      mergeDir(data, modDir,
+               backupRoot + QLatin1Char('/') + QDir(modDir).relativeFilePath(data),
+               actions);
+      pruneEmpty(data, wd);
+    }
+    // 2) 展示资产提到 mod 根（若根已有同名文件则丢弃工作区里的重复件）
+    for (const QString& name : liftNames) {
+      const QString src = wd + QLatin1Char('/') + name;
+      if (!QFileInfo::exists(src)) continue;
+      const QString dst = modDir + QLatin1Char('/') + name;
+      if (src.compare(dst, Qt::CaseInsensitive) == 0) continue;
+      if (!QFileInfo::exists(dst)) {
+        if (moveFile(src, dst))
+          actions.append(QStringLiteral("stage lift ") + name);
+      } else {
+        QFile::remove(src);
+      }
+    }
+    pruneEmpty(wd, modDir);
+  }
+  pruneEmpty(stages, modDir);
+}
+
 }  // namespace
 
 QStringList Payload::normalizeAssets(const QString& modDir, const QString& backupRoot)
@@ -365,6 +420,11 @@ QStringList Payload::normalizeAssets(const QString& modDir, const QString& backu
   if (!QFileInfo(modDir).isDir()) {
     return actions;
   }
+
+  // 步骤 -1：舞台模组先归一化。Stages/<name>/data 展平到 mod 根，展示资产
+  // 提到根；必须在 unwrapHeaderFolders 之前做，否则 Stages 被当成资产头
+  // 整体搬走，data/ 就直接落在 mod 根（多余的 data 文件夹）。
+  normalizeStageMod(modDir, backupRoot, actions);
 
   // 步骤 0：先剥"资产包头文件夹"。add 类型 NSC 模组把整个工作区塞进一个
   // 标题名文件夹（含 Resources/ 和 mod_icon.png），里面才是 Resources/Files/data。

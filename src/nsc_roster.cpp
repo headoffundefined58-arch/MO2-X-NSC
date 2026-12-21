@@ -445,6 +445,16 @@ QList<Entry> listAddEntries(const QString& modsPath, const QString& modlistFile,
     if (!QFileInfo(modDir).isDir() || !isAddMod(modDir)) continue;
 
     for (const QString& cfgDir : configDirsOf(modDir)) {
+      // 找该 cfgDir 下的 ini（显式分配写回目标）。必须先找 ini：
+      // 编译后的 ADD 模组没有 CSP 碎片，只有 ini 能读出 code。
+      QString iniPath;
+      for (const QString& f : QStringList{QStringLiteral("character_config.ini"),
+                                          QStringLiteral("model_config.ini")}) {
+        const QString p = cfgDir + QLatin1Char('/') + f;
+        if (QFileInfo::exists(p)) { iniPath = p; break; }
+      }
+      if (iniPath.isEmpty()) continue;
+
       // CSP 碎片：<cfgDir>/data/ui/max/select/characterSelectParam.xfbin
       QString csp = cfgDir + QStringLiteral("/data/ui/max/select/characterSelectParam.xfbin");
       if (!QFileInfo::exists(csp)) {
@@ -453,16 +463,7 @@ QList<Entry> listAddEntries(const QString& modsPath, const QString& modlistFile,
                         QDir::Files, QDirIterator::Subdirectories);
         csp = it.hasNext() ? it.next() : QString();
       }
-      if (csp.isEmpty()) continue;
-
-      // 找该 cfgDir 下的 ini（显式分配写回目标）
-      QString iniPath;
-      for (const QString& f : QStringList{QStringLiteral("character_config.ini"),
-                                          QStringLiteral("model_config.ini")}) {
-        const QString p = cfgDir + QLatin1Char('/') + f;
-        if (QFileInfo::exists(p)) { iniPath = p; break; }
-      }
-      if (iniPath.isEmpty()) continue;
+      const bool noFrag = csp.isEmpty();
 
       // 头像：画廊会把 mod_config.ini / mod_icon.png 移入
       // plugins/nsc_gallery_cache/<模组根名>/。cacheKey 用的是模组根名，
@@ -514,6 +515,45 @@ QList<Entry> listAddEntries(const QString& modsPath, const QString& modlistFile,
         }
       }
 
+      const auto assigns = readAssignments(modDir, game);
+
+      // 编译后 CSP 碎片被移走时，回退：从 character_config.ini 的 [code] 段读 code。
+      // 每个 [code] 段的 Page/Slot/Costume 就是它的分配；显式分配仍由 assigns 覆盖。
+      if (noFrag) {
+        QFile f(iniPath);
+        if (!f.open(QIODevice::ReadOnly)) continue;
+        const QList<QByteArray> lines = f.readAll().split('\n');
+        f.close();
+        for (const QString& code : assignedCodes(lines)) {
+          const QByteArray key = code.toUtf8();
+          Entry row;
+          row.code = key;
+          row.modDir = modDir;
+          row.iniPath = iniPath;
+          row.modIcon = modIcon;
+          const bool ns4 = game.compare(QStringLiteral("NS4"), Qt::CaseInsensitive) == 0;
+          const QString suffix = ns4 ? QStringLiteral("_NS4") : QString();
+          QString pv = iniGet(lines, code, QStringLiteral("Page") + suffix);
+          QString sv = iniGet(lines, code, QStringLiteral("Slot") + suffix);
+          QString cv = iniGet(lines, code, QStringLiteral("Costume"));
+          bool pok = false, sok = false, cok = false;
+          row.page = pv.isEmpty() ? -1 : pv.toInt(&pok);
+          row.slot = sv.isEmpty() ? -1 : sv.toInt(&sok);
+          row.costume = cv.isEmpty() ? 0 : cv.toInt(&cok);
+          if (!pok) row.page = -1;
+          if (!sok) row.slot = -1;
+          if (!cok) row.costume = 0;
+          const auto it2 = assigns.constFind(key.toLower());
+          if (it2 != assigns.constEnd()) {
+            if (it2->page >= 0) row.page = it2->page;
+            if (it2->slot >= 0) row.slot = it2->slot;
+            if (it2->costume >= 0) row.costume = it2->costume;
+          }
+          out.append(row);
+        }
+        continue;
+      }
+
       QFile file(csp);
       if (!file.open(QIODevice::ReadOnly)) continue;
       const QByteArray b = file.readAll();
@@ -524,7 +564,6 @@ QList<Entry> listAddEntries(const QString& modsPath, const QString& modlistFile,
       const int ent = sof + 0x10;
       constexpr int REC = 0x140, PAGE_OFF = 0x08, SLOT_OFF = 0x0C, COSTUME_OFF = 0x10;
 
-      const auto assigns = readAssignments(modDir, game);
       for (int i = 0; i < n; ++i) {
         const int e = ent + i * REC;
         if (e + REC > b.size()) break;

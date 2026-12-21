@@ -203,6 +203,17 @@ bool loadVanillaCodes(QSet<QString>& out)
 //   * 模组内没有 NSC 角色结构、只有散资源 → loose，直接解压散铺。
 QString classifyInstalledMod(const QString& modDir)
 {
+  // 舞台模组：带 stage_config.ini（可能埋在 Stages/<name>/ 或已在根），
+  // 只做散铺、不编译 CPK。散铺后 xfbin 在 stage/ 下、不含 /data/ 路径，
+  // 旧判据会误判成 replace；这里优先识别舞台为 loose。
+  {
+    QDirIterator sit(modDir, QStringList{QStringLiteral("stage_config.ini")},
+                     QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+    if (sit.hasNext()) {
+      return QStringLiteral("loose");
+    }
+  }
+
   // 模组角色码 = Characters/<code>/ 目录名（data 或 data.nsc_shadowed 均可）。
   QStringList modCodes;
   QDir charsDir(modDir + QStringLiteral("/Characters"));

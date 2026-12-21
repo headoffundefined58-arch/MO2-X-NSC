@@ -50,12 +50,14 @@ void NscGalleryPlugin::attachToMainWindow(QMainWindow* window)
   m_dock->setMaximumHeight(176);
 
   window->addDockWidget(Qt::BottomDockWidgetArea, m_dock);
-  m_dock->show();
+  // 启动 MO2 不默认展开：由状态栏勾选框或 Shift+F2 按需开启。
+  m_dock->hide();
 
   addStatusToggle(window);
 
-  // F2 切换画廊显隐（WindowShortcut：输入框获得焦点时不抢键）。
-  auto* toggleShortcut = new QShortcut(QKeySequence(Qt::Key_F2), window);
+  // Shift+F2 切换画廊显隐（WindowShortcut：输入框获得焦点时不抢键）。
+  auto* toggleShortcut = new QShortcut(
+      QKeySequence(Qt::ShiftModifier | Qt::Key_F2), window);
   toggleShortcut->setContext(Qt::WindowShortcut);
   QObject::connect(toggleShortcut, &QShortcut::activated, this, [this]() {
     if (!m_dock) return;
@@ -78,8 +80,8 @@ void NscGalleryPlugin::addStatusToggle(QMainWindow* window)
     return;
   }
   m_toggle = new QCheckBox(QStringLiteral("NSC 画廊"), sb);
-  m_toggle->setChecked(true);
-  m_toggle->setToolTip(QStringLiteral("显示/隐藏底部的 NSC 模组画廊"));
+  m_toggle->setChecked(false);  // 启动不展开，与 dock 初始隐藏一致
+  m_toggle->setToolTip(QStringLiteral("显示/隐藏底部的 NSC 模组画廊（Shift+F2）"));
   sb->addPermanentWidget(m_toggle);
   QObject::connect(m_toggle, &QCheckBox::toggled, m_dock, &QDockWidget::setVisible);
 }

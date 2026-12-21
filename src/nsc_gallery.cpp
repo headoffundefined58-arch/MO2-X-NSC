@@ -86,10 +86,22 @@ QString harvestMod(const QString& modDir, const QString& cacheRoot)
   moveIntoCache(modDir + QStringLiteral("/mod_icon.png"),
                 cacheDir + QStringLiteral("/mod_icon.png"));
 
-  // 3) 其余展示图片：*.png / *.jpg / *.jpeg，全部按原名复制进 cache。
+  // 3) 舞台模组展示资产：stage_preview.png（封面）+ stage_config.ini（介绍），
+  // 一律移入 cache，源不保留。
+  moveIntoCache(modDir + QStringLiteral("/stage_preview.png"),
+                cacheDir + QStringLiteral("/stage_preview.png"));
+  moveIntoCache(modDir + QStringLiteral("/stage_config.ini"),
+                cacheDir + QStringLiteral("/stage_config.ini"));
+
+  // 4) 其余展示图片：*.png / *.jpg / *.jpeg，按原名复制进 cache。
   // 不生成/复制 thumbnail.png；不碰 nsc_mod.json。
   for (const QString& src : nsc::shallowGalleryImages(modDir)) {
-    const QString dst = cacheDir + QLatin1Char('/') + QFileInfo(src).fileName();
+    const QString name = QFileInfo(src).fileName();
+    // 已被上面显式移入的不再重复复制。
+    if (name.compare(QStringLiteral("mod_icon.png"), Qt::CaseInsensitive) == 0 ||
+        name.compare(QStringLiteral("stage_preview.png"), Qt::CaseInsensitive) == 0)
+      continue;
+    const QString dst = cacheDir + QLatin1Char('/') + name;
     if (!QFileInfo::exists(dst)) {
       QFile::copy(src, dst);
     }
