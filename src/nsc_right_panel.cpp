@@ -269,7 +269,25 @@ QSet<QString> NscRightPanel::codesForMod(const QString& modDir)
     if (!d.exists()) continue;
     for (const QString& f : d.entryList(QDir::Files | QDir::Hidden)) {
       const auto m = kBaseRe.match(f);
-      if (m.hasMatch()) addCode(m.captured(1));
+      if (!m.hasMatch()) continue;
+      // 只认时装主体/参数文件，排除 awa/eff/acc 等共享特效附件。
+      const QString rest = f.mid(4);
+      if (!rest.startsWith(QLatin1String("bod"), Qt::CaseInsensitive) &&
+          !rest.startsWith(QLatin1String("prm"), Qt::CaseInsensitive) &&
+          !rest.startsWith(QLatin1String("face"), Qt::CaseInsensitive) &&
+          !rest.startsWith(QLatin1String("hair"), Qt::CaseInsensitive)) {
+        continue;
+      }
+      const QString base = m.captured(1).toLower();
+      bool matched = false;
+      for (const QString& code : m_allCodes) {
+        if (code.startsWith(base)) {
+          out.insert(code);
+          matched = true;
+        }
+      }
+      // ADD 角色不在原版表单里时，以 4 位基码单独列出（空头像 + 代码）。
+      if (!matched) out.insert(base);
     }
   }
 
