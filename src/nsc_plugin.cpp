@@ -11,6 +11,7 @@
 // 隔离：只在 NARUTO X BORUTO / Storm Connections / NSC 实例认领与操作。
 
 #include "nsc_plugin.h"
+#include "nsc_conflict_delegate.h"
 
 #include <map>
 #include <QAbstractItemModel>
@@ -26,6 +27,7 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QEvent>
+#include <QHeaderView>
 #include <QItemSelectionModel>
 #include <QKeyEvent>
 #include <QMainWindow>
@@ -421,6 +423,7 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
   // 挂钩 MO2 左侧模组列表选中变化，驱动对应忍者时装头像高亮与滚动。
   QAbstractItemView* modView = nullptr;
   for (QAbstractItemView* v : window->findChildren<QAbstractItemView*>()) {
+    if (qobject_cast<QHeaderView*>(v)) continue;
     if (v->objectName().contains(QStringLiteral("modList"),
                                  Qt::CaseInsensitive)) {
       modView = v;
@@ -434,6 +437,8 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
   m_contentsHost = host;
   m_contentsPanel = panel;
   host->installEventFilter(this);
+
+  installNscConflictDelegate(modView);
 
   if (modView && modView->selectionModel()) {
     auto applySelection = [this, panel](const QModelIndex& idx) {
@@ -490,6 +495,16 @@ void NscInstaller::ensureDescriptorsNow()
     attachRightGallery(m_mainWindow);
   } else {
     syncContentsOverlay();
+  }
+  if (m_mainWindow) {
+    for (QAbstractItemView* v : m_mainWindow->findChildren<QAbstractItemView*>()) {
+      if (qobject_cast<QHeaderView*>(v)) continue;
+      if (v->objectName().contains(QStringLiteral("modList"),
+                                   Qt::CaseInsensitive)) {
+        installNscConflictDelegate(v);
+        break;
+      }
+    }
   }
   const int created =
       nsc::ensureNscModJsonAll(m_Organizer->basePath() + QStringLiteral("/mods"));

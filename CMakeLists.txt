@@ -51,6 +51,8 @@ add_library(nsc_plugin MODULE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_cpk.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_roster.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_roster.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_conflict_delegate.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_conflict_delegate.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_right_panel.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_right_panel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_icon_source.h"
