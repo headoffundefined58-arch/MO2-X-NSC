@@ -4,6 +4,7 @@
 #include <QStyledItemDelegate>
 
 class QAbstractItemView;
+class QImage;
 class QWidget;
 
 /// NSC/NS4 专用：MO2「冲突」列只保留松散标识(蓝)与覆盖标识(绿+/红-)，

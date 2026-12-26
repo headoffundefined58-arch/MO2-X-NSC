@@ -1,6 +1,7 @@
 #include "nsc_conflict_delegate.h"
 
 #include <QAbstractItemView>
+#include <QColor>
 #include <QHeaderView>
 #include <QImage>
 #include <QPainter>
