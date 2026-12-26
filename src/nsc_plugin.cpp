@@ -13,6 +13,8 @@
 #include "nsc_plugin.h"
 
 #include <map>
+#include <QAbstractItemModel>
+#include <QAbstractItemView>
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -23,10 +25,11 @@
 #include <QMessageBox>
 #include <QCheckBox>
 #include <QCloseEvent>
-#include <QDockWidget>
+#include <QItemSelectionModel>
 #include <QKeyEvent>
 #include <QMainWindow>
 #include <QProcess>
+#include <QTabWidget>
 #include <QTimer>
 #include <QWidget>
 #include <QStringList>
@@ -328,6 +331,35 @@ bool NscInstaller::init(MOBase::IOrganizer* organizer)
   return true;
 }
 
+namespace {
+
+// 把 MO2 模组列表里显示的文本还原成内部文件夹名。
+QString resolveModName(MOBase::IOrganizer* organizer, const QString& display)
+{
+  if (!organizer || !organizer->modList()) return QString();
+  const QString text = display.trimmed();
+  if (text.isEmpty()) return QString();
+  auto* modList = organizer->modList();
+  if (modList->getMod(text)) return text;
+  for (const QString& internal : modList->allMods()) {
+    if (modList->displayName(internal).compare(text, Qt::CaseInsensitive) == 0) {
+      return internal;
+    }
+  }
+  // 分隔行等可能带装饰字符：只做唯一包含匹配。
+  QString hit;
+  int hits = 0;
+  for (const QString& internal : modList->allMods()) {
+    if (modList->displayName(internal).contains(text, Qt::CaseInsensitive)) {
+      hit = internal;
+      ++hits;
+    }
+  }
+  return hits == 1 ? hit : text;
+}
+
+}  // namespace
+
 void NscInstaller::attachRightGallery(QMainWindow* window)
 {
   // onUserInterfaceInitialized 可能在插件 init() 之前就已经触发过，
@@ -344,23 +376,64 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
       }
     }
   }
-  if (!window) {
-    return;
-  }
+  if (!window) return;
   m_mainWindow = window;
-  if (m_galleryDock || !isSupportedGame()) {
+  if (m_contentsPanel || !isSupportedGame()) return;
+
+  // 替换右侧「内容」标签页，不新增停靠栏，也不加「画廊」标题。
+  QTabWidget* tabs = nullptr;
+  int contentsIdx = -1;
+  for (QTabWidget* tw : window->findChildren<QTabWidget*>()) {
+    for (int i = 0; i < tw->count(); ++i) {
+      const QString label = tw->tabText(i).trimmed();
+      if (label == QStringLiteral("内容") ||
+          label.compare(QStringLiteral("Contents"), Qt::CaseInsensitive) == 0) {
+        tabs = tw;
+        contentsIdx = i;
+        break;
+      }
+    }
+    if (tabs) break;
+  }
+  if (!tabs) {
+    logLine(QStringLiteral("ui: Contents tab not found"));
     return;
   }
-  auto* dock = new QDockWidget(QStringLiteral("NSC 模组画廊"), window);
-  dock->setObjectName(QStringLiteral("nscRightGalleryDock"));
-  dock->setAllowedAreas(Qt::RightDockWidgetArea);
-  dock->setFeatures(QDockWidget::NoDockWidgetFeatures);
-  dock->setFloating(false);
-  dock->setWidget(new NscRightPanel(m_Organizer, dock));
-  window->addDockWidget(Qt::RightDockWidgetArea, dock);
-  dock->show();
-  m_galleryDock = dock;
-  logLine(QStringLiteral("ui: right NSC gallery attached"));
+
+  QWidget* oldWidget = tabs->widget(contentsIdx);
+  tabs->removeTab(contentsIdx);
+  if (oldWidget) {
+    oldWidget->hide();
+    oldWidget->setParent(window);  // 保留 MO2 内部指针有效
+  }
+  auto* panel = new NscRightPanel(m_Organizer, tabs);
+  tabs->insertTab(contentsIdx, panel, QStringLiteral("内容"));
+  m_contentsPanel = panel;
+
+  // 挂钩 MO2 左侧模组列表选中变化，驱动头像高亮与卡片高亮。
+  QAbstractItemView* modView = nullptr;
+  for (QAbstractItemView* v : window->findChildren<QAbstractItemView*>()) {
+    if (v->objectName().contains(QStringLiteral("modList"),
+                                 Qt::CaseInsensitive)) {
+      modView = v;
+      break;
+    }
+  }
+  if (modView && modView->selectionModel()) {
+    auto applySelection = [this, panel](const QModelIndex& idx) {
+      if (!idx.isValid()) return;
+      const QString text =
+          idx.model()->data(idx.siblingAtColumn(0), Qt::DisplayRole).toString();
+      panel->selectMod(resolveModName(m_Organizer, text));
+    };
+    connect(modView->selectionModel(), &QItemSelectionModel::currentChanged,
+            panel, applySelection);
+    applySelection(modView->selectionModel()->currentIndex());
+    logLine(QStringLiteral("ui: Contents tab replaced, mod list hooked: ") +
+            modView->objectName());
+  } else {
+    logLine(QStringLiteral("ui: Contents tab replaced, mod list NOT found"));
+  }
 }
 
 void NscInstaller::ensureDescriptorsNow()
@@ -368,7 +441,7 @@ void NscInstaller::ensureDescriptorsNow()
   if (!isSupportedGame() || !m_Organizer) {
     return;
   }
-  if (!m_galleryDock) {
+  if (!m_contentsPanel) {
     attachRightGallery(m_mainWindow);
   }
   const int created =
@@ -417,7 +490,7 @@ QString NscInstaller::description() const
 
 MOBase::VersionInfo NscInstaller::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("4.9.0"));
+  return MOBase::VersionInfo(QStringLiteral("4.9.1"));
 }
 
 QList<MOBase::PluginSetting> NscInstaller::settings() const
