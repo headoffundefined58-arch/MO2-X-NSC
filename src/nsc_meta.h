@@ -46,6 +46,11 @@ QStringList shallowGalleryImages(const QString& modDir);
 /// 返回人类可读动作描述。
 QStringList harvestGalleryAssets(const QString& modDir);
 
+/// 每次 MO2 刷新后为所有已安装模组补齐 nsc_mod.json（按用户指定模板）。
+/// 只给缺失或 JSON 损坏的模组打上；已有合法描述符绝不覆盖（保留 kind=add 等）。
+/// 跳过 _separator 分隔文件夹与空文件夹。返回新建/修复的数量。
+int ensureNscModJsonAll(const QString& modsDir);
+
 /// 文件夹同步：cache 下每个已安装模组一个同名文件夹（空的也建）；
 /// 模组已卸载的空文件夹删除；非空孤儿按介绍归属尝试改名，迁不了的保留不删。
 /// 供画廊 refresh 调用。返回人类可读动作描述。

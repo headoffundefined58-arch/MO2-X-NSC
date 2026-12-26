@@ -209,7 +209,11 @@ QStringList shallowGalleryImages(const QString& modDir)
 
 bool readModInfo(const QString& modDir, ModInfo& out)
 {
-  const QString config = findShallow(modDir, QStringLiteral("mod_config.ini"), 3);
+  QString config = findShallow(modDir, QStringLiteral("mod_config.ini"), 3);
+  if (config.isEmpty()) {
+    // 舞台模组：作者可能只带 stage_config.ini，[ModManager] 段格式相同。
+    config = findShallow(modDir, QStringLiteral("stage_config.ini"), 3);
+  }
   if (config.isEmpty()) {
     // 回退：读浅层 *.json（nsc_mod.json / info.json 等）作为介绍来源。
     QDirIterator it(modDir, QStringList{QStringLiteral("*.json")},
@@ -505,6 +509,90 @@ QStringList syncGalleryCacheFolders(const QString& modsDir)
     }
   }
   return actions;
+}
+
+/// JSON 字符串转义（只用于 nsc_mod.json 的 name 字段）。
+static QString jsonEscape(const QString& s)
+{
+  QString out;
+  for (const QChar c : s) {
+    switch (c.unicode()) {
+      case '"': out += QStringLiteral("\\\""); break;
+      case '\\': out += QStringLiteral("\\\\"); break;
+      case '\n': out += QStringLiteral("\\n"); break;
+      case '\r': out += QStringLiteral("\\r"); break;
+      case '\t': out += QStringLiteral("\\t"); break;
+      default:
+        if (c.unicode() < 0x20) {
+          out += QStringLiteral("\\u%1").arg(c.unicode(), 4, 16, QLatin1Char('0'));
+        } else {
+          out += c;
+        }
+        break;
+    }
+  }
+  return out;
+}
+
+/// 判断是否只是 MO2 分隔用的空模组（*_separator）或完全空目录。
+static bool isSeparatorOrEmptyMod(const QString& modDir)
+{
+  const QString name = QFileInfo(modDir).fileName();
+  if (name.endsWith(QStringLiteral("_separator"), Qt::CaseInsensitive)) {
+    return true;
+  }
+  QDirIterator it(modDir, QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot,
+                  QDirIterator::Subdirectories);
+  return !it.hasNext();
+}
+
+int ensureNscModJsonAll(const QString& modsDir)
+{
+  if (!QFileInfo(modsDir).isDir()) {
+    return 0;
+  }
+  int created = 0;
+  const QDir mods(modsDir);
+  const QStringList dirs = mods.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+  for (const QString& dirName : dirs) {
+    const QString modDir = mods.absoluteFilePath(dirName);
+    if (isSeparatorOrEmptyMod(modDir)) {
+      continue;
+    }
+    const QString metaPath = modDir + QStringLiteral("/nsc_mod.json");
+    if (QFileInfo::exists(metaPath)) {
+      QFile rf(metaPath);
+      if (rf.open(QIODevice::ReadOnly)) {
+        const QJsonObject o = QJsonDocument::fromJson(rf.readAll()).object();
+        rf.close();
+        if (!o.isEmpty() && !o.value(QStringLiteral("kind")).toString().isEmpty()) {
+          continue;  // 已有合法描述符，绝不覆盖
+        }
+      }
+    }
+    ModInfo info;
+    QString displayName = dirName;
+    if (readModInfo(modDir, info) && !info.name.isEmpty()) {
+      displayName = info.name;
+    }
+    const QString text =
+        QStringLiteral("{\n"
+                       "  \"kind\": \"replace\",\n"
+                       "  \"name\": \"%1\",\n"
+                       "  \"version\": \"\",\n"
+                       "  \"needsCpk\": false,\n"
+                       "  \"globalOverrides\": false\n"
+                       "}\n")
+            .arg(jsonEscape(displayName));
+    QSaveFile sf(metaPath);
+    if (sf.open(QIODevice::WriteOnly | QIODevice::Text)) {
+      sf.write(text.toUtf8());
+      if (sf.commit()) {
+        ++created;
+      }
+    }
+  }
+  return created;
 }
 
 }  // namespace nsc

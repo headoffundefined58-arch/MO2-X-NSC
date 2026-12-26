@@ -51,7 +51,12 @@ add_library(nsc_plugin MODULE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_cpk.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_roster.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_roster.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_resources.qrc")
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_right_panel.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_right_panel.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_icon_source.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_icon_source.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_resources.qrc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_icons.qrc")
 target_include_directories(nsc_plugin PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/uibase/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/uibase/src/game_features"
@@ -72,32 +77,8 @@ set_target_properties(nsc_plugin PROPERTIES
 # 元数据已内嵌进 DLL；不向构建目录/部署目录复制外部 json —— 插件只需 DLL。
 
 # ---------------------------------------------------------------------------
-# 第二个插件：nsc_gallery.dll（IPluginTool）
-# MO2 不允许同一个类实现两个 full 接口（Installer + Tool），所以工具单独成 DLL。
-# 与 nsc_plugin 共用 nsc_meta / nsc_gallery 源文件。
-# ---------------------------------------------------------------------------
-add_library(nsc_gallery MODULE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_gallery_plugin.h"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_gallery_plugin.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_gallery.h"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_gallery.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_meta.h"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_meta.cpp")
-target_include_directories(nsc_gallery PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/uibase/src"
-    "${CMAKE_CURRENT_SOURCE_DIR}/uibase/src/game_features"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_definitions(nsc_gallery PRIVATE _NODLL)
-target_link_libraries(nsc_gallery PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets nsc_versioninfo)
-set_target_properties(nsc_gallery PROPERTIES
-    PREFIX ""
-    OUTPUT_NAME "nsc_gallery"
-    CXX_STANDARD 20
-    CXX_STANDARD_REQUIRED ON
-    AUTOMOC ON)
-
-# ---------------------------------------------------------------------------
-# 第三个插件：nsc_roster.dll —— MO2 工具菜单角色名单编辑器（仅 NSC/NS4）。
+# 第二个插件：nsc_roster.dll —— MO2 工具菜单角色名单编辑器（仅 NSC/NS4）。
+# 旧的底部画廊插件 nsc_gallery.dll 已彻底取消，功能并入 nsc_plugin 右侧面板。
 # 与 nsc_plugin 共用 nsc_roster.cpp（数据层），自带拖拽 UI。
 # ---------------------------------------------------------------------------
 add_library(nsc_roster MODULE

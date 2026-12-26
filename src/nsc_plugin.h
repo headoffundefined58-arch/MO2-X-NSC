@@ -14,6 +14,9 @@
 #include <set>
 #include <memory>
 
+class QMainWindow;
+class QTimer;
+
 /**
  * NSC Installer & Compiler — 一个纯 C++ 的 MO2 插件（MO2 C++ SDK / uibase v2.5.2）。
  *
@@ -96,5 +99,11 @@ private:
   // 把单个 mod 目录就地编译成成品（已编译过则直接返回 true）。
   // 这是唯一还需要 Python 的一步：调官方 .NET 编译器合并全局表。
   bool compileModInPlace(const QString& modDir);
+  /// 把右侧 NSC 画廊面板挂到 MO2 主窗口（仅 NSC / NS4 实例）。
+  void attachRightGallery(QMainWindow* window);
+  /// 每次 MO2 刷新 / 模组变更后自动补齐 nsc_mod.json（幂等，不覆盖已有）。
+  void ensureDescriptorsNow();
   static void logLine(const QString& message);
+
+  QTimer* m_descTimer = nullptr;
 };

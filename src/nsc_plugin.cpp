@@ -12,6 +12,7 @@
 
 #include "nsc_plugin.h"
 
+#include <map>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -21,8 +22,11 @@
 #include <QMessageBox>
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QDockWidget>
 #include <QKeyEvent>
+#include <QMainWindow>
 #include <QProcess>
+#include <QTimer>
 #include <QWidget>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -35,6 +39,7 @@
 #include "nsc_prepare.h"
 #include "nsc_payload.h"
 #include "nsc_meta.h"
+#include "nsc_right_panel.h"
 #include "nsc_cpk.h"
 #include "versioninfo.h"
 
@@ -296,7 +301,58 @@ bool NscInstaller::init(MOBase::IOrganizer* organizer)
     return confirmAndCompile();  // 确认后编译；失败返回 false，阻止游戏启动
   });
 
+  // 仅 NSC / NS4 实例：右侧画廊面板 + 刷新自动补写 nsc_mod.json。
+  if (isSupportedGame()) {
+    m_Organizer->onUserInterfaceInitialized([this](QMainWindow* window) {
+      attachRightGallery(window);
+      ensureDescriptorsNow();
+    });
+    if (auto* modList = m_Organizer->modList()) {
+      modList->onModInstalled(
+          [this](MOBase::IModInterface*) { ensureDescriptorsNow(); });
+      modList->onModStateChanged(
+          [this](const std::map<QString, MOBase::IModList::ModStates>&) {
+            ensureDescriptorsNow();
+          });
+      modList->onModMoved(
+          [this](const QString&, int, int) { ensureDescriptorsNow(); });
+    }
+    m_descTimer = new QTimer(this);
+    m_descTimer->setInterval(1500);
+    connect(m_descTimer, &QTimer::timeout, this,
+            &NscInstaller::ensureDescriptorsNow);
+    m_descTimer->start();
+  }
+
   return true;
+}
+
+void NscInstaller::attachRightGallery(QMainWindow* window)
+{
+  if (!window || !isSupportedGame()) {
+    return;
+  }
+  auto* dock = new QDockWidget(QStringLiteral("NSC 模组画廊"), window);
+  dock->setObjectName(QStringLiteral("nscRightGalleryDock"));
+  dock->setAllowedAreas(Qt::RightDockWidgetArea);
+  dock->setFeatures(QDockWidget::NoDockWidgetFeatures);
+  dock->setFloating(false);
+  dock->setWidget(new NscRightPanel(m_Organizer, dock));
+  window->addDockWidget(Qt::RightDockWidgetArea, dock);
+  dock->show();
+  logLine(QStringLiteral("ui: right NSC gallery attached"));
+}
+
+void NscInstaller::ensureDescriptorsNow()
+{
+  if (!isSupportedGame() || !m_Organizer) {
+    return;
+  }
+  const int created =
+      nsc::ensureNscModJsonAll(m_Organizer->basePath() + QStringLiteral("/mods"));
+  if (created > 0) {
+    logLine(QStringLiteral("refresh: created %1 nsc_mod.json").arg(created));
+  }
 }
 
 void NscInstaller::logLine(const QString& message)
@@ -338,7 +394,7 @@ QString NscInstaller::description() const
 
 MOBase::VersionInfo NscInstaller::version() const
 {
-  return MOBase::VersionInfo(QStringLiteral("4.8.7"));
+  return MOBase::VersionInfo(QStringLiteral("4.9.0"));
 }
 
 QList<MOBase::PluginSetting> NscInstaller::settings() const
@@ -768,6 +824,7 @@ bool NscInstaller::runCompileBeforeRun()
   int payloadMods = 0;
   int metaMods = 0;
   int galleryMods = 0;
+  ensureDescriptorsNow();
   logLine(QStringLiteral("  step2.5 preparePayload: begin"));
   for (const QString& name : enabled) {
     const QString modDir = base + QStringLiteral("/mods/") + name;
