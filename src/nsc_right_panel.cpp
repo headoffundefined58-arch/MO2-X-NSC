@@ -22,6 +22,7 @@
 #include <QSplitter>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QVector>
 
 #include "imoinfo.h"
 #include "nsc_meta.h"
@@ -266,53 +267,70 @@ QSet<QString> NscRightPanel::codesForMod(const QString& modDir)
   const auto cached = m_modCodes.constFind(modDir);
   if (cached != m_modCodes.constEnd()) return cached.value();
 
-  QStringList bases;
-  // 1) Characters/<code>/character_config.ini —— ADD 角色目录。
+  // 头像资源代码形如 <4位characode><2位 costumeslot>（如 2pea02）。
+  // 按精确 6 位代码优先、4 位基码兜底的顺序匹配，避免一个模组误亮整个角色全部形态。
+  struct Candidate {
+    QString exact;   // 可能是 6 位完整代码
+    QString prefix;  // 4 位 characode 基码
+  };
+  QVector<Candidate> candidates;
+
+  // 1) Characters/<code>/ —— ADD 角色目录，code 为 4 位 characode。
   const QDir chars(modDir + QStringLiteral("/Characters"));
   if (chars.exists()) {
     for (const QString& d : chars.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-      bases.append(d);
+      candidates.append({QString(), d});
     }
   }
-  // 2) Models/<code>_<nn>/model_config.ini —— 时装形态目录。
+  // 2) Models/<code>_<nn>/ —— 时装形态目录，可拼出精确 6 位头像代码。
   const QDir models(modDir + QStringLiteral("/Models"));
   if (models.exists()) {
     for (const QString& d : models.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
       const int us = d.indexOf(QLatin1Char('_'));
-      bases.append(us > 0 ? d.left(us) : d);
+      if (us > 0) {
+        const QString base = d.left(us);
+        const QString slot = d.mid(us + 1);
+        candidates.append({base + slot, base});
+      } else {
+        candidates.append({QString(), d});
+      }
     }
   }
-  // 3) 图标 / 选人预览文件名 —— 资源代码最直接的来源。
-  QDirIterator it(modDir, QDir::Files | QDir::Hidden,
-                  QDirIterator::Subdirectories);
-  while (it.hasNext()) {
-    const QString fn = QFileInfo(it.next()).fileName();
-    if (fn.startsWith(QStringLiteral("p_"), Qt::CaseInsensitive) &&
-        fn.endsWith(QStringLiteral(".xfbin"), Qt::CaseInsensitive)) {
-      bases.append(fn.mid(2, fn.size() - 8));
-    } else if (fn.endsWith(QStringLiteral("charsel.xfbin"), Qt::CaseInsensitive)) {
-      bases.append(fn.left(fn.size() - 13));
+  // 3) 选人 / 头像图标文件名（只扫 ui/，避免遍历整包散文件）。
+  for (const QString& sub :
+       {QStringLiteral("/ui"), QStringLiteral("/Resources/Files/data/ui")}) {
+    QDirIterator it(modDir + sub, QDir::Files | QDir::Hidden,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+      const QString fn = QFileInfo(it.next()).fileName();
+      if (fn.startsWith(QStringLiteral("charsel"), Qt::CaseInsensitive) &&
+          fn.endsWith(QStringLiteral(".xfbin"), Qt::CaseInsensitive)) {
+        const QString base = fn.left(fn.size() - 13);  // 去掉 "charsel.xfbin"
+        if (base.size() == 6) candidates.append({base, base.left(4)});
+        else if (base.size() >= 4) candidates.append({QString(), base.left(4)});
+      }
     }
   }
 
   QSet<QString> out;
-  for (QString b : bases) {
-    b = b.trimmed();
-    if (b.isEmpty()) continue;
-    // 大小写归一到头像资源代码（全小写数字）。
-    const QString low = b.toLower();
+  for (const Candidate& c : candidates) {
+    const QString exact = c.exact.toLower();
+    const QString prefix = c.prefix.toLower();
+    if (!exact.isEmpty() && m_allCodes.contains(exact)) {
+      out.insert(exact);
+      continue;
+    }
+    if (prefix.isEmpty()) continue;
+    // 只在没有更精确匹配时，才用 4 位基码匹配该角色的全部形态。
+    bool any = false;
     for (const QString& code : m_allCodes) {
-      if (code.startsWith(low, Qt::CaseInsensitive)) {
+      if (code.startsWith(prefix, Qt::CaseInsensitive)) {
         out.insert(code);
+        any = true;
       }
     }
-    // 6 位代码无精确匹配时退回前 4 位 characode 基码。
-    if (out.isEmpty() && low.size() > 4) {
-      const QString base4 = low.left(4);
-      for (const QString& code : m_allCodes) {
-        if (code.startsWith(base4, Qt::CaseInsensitive)) out.insert(code);
-      }
-    }
+    // 4 位基码无对应头像时（ADD 新角色），不做模糊猜测。
+    Q_UNUSED(any);
   }
   m_modCodes.insert(modDir, out);
   return out;

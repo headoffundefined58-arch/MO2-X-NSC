@@ -13,6 +13,7 @@
 #include "nsc_plugin.h"
 
 #include <map>
+#include <QApplication>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -329,6 +330,20 @@ bool NscInstaller::init(MOBase::IOrganizer* organizer)
 
 void NscInstaller::attachRightGallery(QMainWindow* window)
 {
+  // onUserInterfaceInitialized 可能在插件 init() 之前就已经触发过，
+  // 导致回调永不调用；此时从顶层窗口里反查 MO2 主窗口。
+  if (!window) {
+    for (QWidget* w : QApplication::topLevelWidgets()) {
+      if (auto* mw = qobject_cast<QMainWindow*>(w)) {
+        if (mw->windowTitle().contains(QStringLiteral("Mod Organizer"),
+                                       Qt::CaseInsensitive) ||
+            mw->objectName() == QLatin1String("MainWindow")) {
+          window = mw;
+          break;
+        }
+      }
+    }
+  }
   if (!window) {
     return;
   }
@@ -353,7 +368,7 @@ void NscInstaller::ensureDescriptorsNow()
   if (!isSupportedGame() || !m_Organizer) {
     return;
   }
-  if (m_mainWindow && !m_galleryDock) {
+  if (!m_galleryDock) {
     attachRightGallery(m_mainWindow);
   }
   const int created =
