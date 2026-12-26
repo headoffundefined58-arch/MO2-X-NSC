@@ -388,7 +388,8 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
     for (int i = 0; i < tw->count(); ++i) labels << tw->tabText(i).trimmed();
     logLine(QStringLiteral("ui: QTabWidget ") + tw->objectName() +
             QStringLiteral(" visible=%1 tabs=[%2]")
-                .arg(tw->isVisible() ? 1 : 0, labels.join(QStringLiteral(","))));
+                .arg(tw->isVisible() ? 1 : 0)
+                .arg(labels.join(QStringLiteral(","))));
     if (tabs) continue;
     for (int i = 0; i < tw->count(); ++i) {
       const QString label = labels.at(i);
