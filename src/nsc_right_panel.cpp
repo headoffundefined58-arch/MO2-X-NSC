@@ -209,7 +209,7 @@ void NscRightPanel::buildAvatarGrid()
     auto* cell = new QFrame();
     cell->setObjectName(QStringLiteral("nscAvatarCell"));
     cell->setFixedSize(kAvatarW, kAvatarH);
-    cell->setStyleSheet(QStringLiteral(kAvatarStyleOff));
+    cell->setStyleSheet(QLatin1String(kAvatarStyleOff));
     auto* v = new QVBoxLayout(cell);
     v->setContentsMargins(2, 2, 2, 2);
     v->setSpacing(1);
@@ -304,11 +304,11 @@ void NscRightPanel::highlight(const QSet<QString>& codes)
 {
   for (auto it = m_avatarCells.constBegin(); it != m_avatarCells.constEnd(); ++it) {
     it.value()->setStyleSheet(
-        QStringLiteral(codes.contains(it.key()) ? kAvatarStyleOn : kAvatarStyleOff));
+        QLatin1String(codes.contains(it.key()) ? kAvatarStyleOn : kAvatarStyleOff));
   }
   for (auto it = m_cardCells.constBegin(); it != m_cardCells.constEnd(); ++it) {
     it.value()->setStyleSheet(
-        QStringLiteral(it.key() == m_currentMod ? kCardStyleOn : kCardStyleOff));
+        QLatin1String(it.key() == m_currentMod ? kCardStyleOn : kCardStyleOff));
   }
   for (const QString& code : codes) {
     if (auto it = m_avatarCells.constFind(code); it != m_avatarCells.constEnd()) {
@@ -367,7 +367,7 @@ void NscRightPanel::buildCards()
     auto* card = new QFrame();
     card->setObjectName(QStringLiteral("nscCard"));
     card->setFixedSize(kCardWidth, kCardHeight);
-    card->setStyleSheet(QStringLiteral(kCardStyleOff));
+    card->setStyleSheet(QLatin1String(kCardStyleOff));
     auto* h = new QHBoxLayout(card);
     h->setContentsMargins(8, 8, 8, 8);
     h->setSpacing(9);
