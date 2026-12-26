@@ -25,6 +25,7 @@
 #include <QMessageBox>
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QEvent>
 #include <QItemSelectionModel>
 #include <QKeyEvent>
 #include <QMainWindow>
@@ -406,19 +407,25 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
     return;
   }
 
-  QWidget* oldWidget = tabs->widget(contentsIdx);
-  tabs->removeTab(contentsIdx);
-  if (oldWidget) {
-    oldWidget->hide();
-    oldWidget->setParent(window);  // 保留 MO2 内部指针有效
+  // 直接在「内容」页原控件上覆盖面板：MO2 会在选模组时重新 raise
+  // 自己的 ModInfo 控件，removeTab/insertTab 会被它盖住；覆盖 + 定期 raise 最稳。
+  QWidget* host = tabs->widget(contentsIdx);
+  if (!host) {
+    logLine(QStringLiteral("ui: Contents widget is null"));
+    return;
   }
-  auto* panel = new NscRightPanel(m_Organizer, tabs);
-  tabs->insertTab(contentsIdx, panel, QStringLiteral("内容"));
+  for (QObject* child : host->children()) {
+    if (auto* w = qobject_cast<QWidget*>(child)) w->hide();
+  }
+  auto* panel = new NscRightPanel(m_Organizer, gameShort(), host);
+  panel->setGeometry(host->rect());
+  panel->raise();
+  panel->show();
+  m_contentsHost = host;
   m_contentsPanel = panel;
-  m_contentsTab = tabs;
-  m_contentsIndex = contentsIdx;
+  host->installEventFilter(this);
 
-  // 挂钩 MO2 左侧模组列表选中变化，驱动头像高亮与卡片高亮。
+  // 挂钩 MO2 左侧模组列表选中变化，驱动对应忍者时装头像高亮。
   QAbstractItemView* modView = nullptr;
   for (QAbstractItemView* v : window->findChildren<QAbstractItemView*>()) {
     if (v->objectName().contains(QStringLiteral("modList"),
@@ -437,11 +444,33 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
     connect(modView->selectionModel(), &QItemSelectionModel::currentChanged,
             panel, applySelection);
     applySelection(modView->selectionModel()->currentIndex());
-    logLine(QStringLiteral("ui: Contents tab replaced, mod list hooked: ") +
+    logLine(QStringLiteral("ui: Contents tab overlaid, mod list hooked: ") +
             modView->objectName());
   } else {
-    logLine(QStringLiteral("ui: Contents tab replaced, mod list NOT found"));
+    logLine(QStringLiteral("ui: Contents tab overlaid, mod list NOT found"));
   }
+}
+
+void NscInstaller::syncContentsOverlay()
+{
+  if (!m_contentsHost || !m_contentsPanel) return;
+  m_contentsPanel->setGeometry(m_contentsHost->rect());
+  for (QObject* child : m_contentsHost->children()) {
+    if (auto* w = qobject_cast<QWidget*>(child); w && w != m_contentsPanel) {
+      w->hide();
+    }
+  }
+  m_contentsPanel->raise();
+  m_contentsPanel->show();
+}
+
+bool NscInstaller::eventFilter(QObject* obj, QEvent* event)
+{
+  if (obj == m_contentsHost &&
+      (event->type() == QEvent::Resize || event->type() == QEvent::Show)) {
+    syncContentsOverlay();
+  }
+  return QObject::eventFilter(obj, event);
 }
 
 void NscInstaller::ensureDescriptorsNow()
@@ -451,19 +480,8 @@ void NscInstaller::ensureDescriptorsNow()
   }
   if (!m_contentsPanel) {
     attachRightGallery(m_mainWindow);
-  } else if (m_contentsTab && m_contentsIndex >= 0 &&
-             m_contentsTab->widget(m_contentsIndex) != m_contentsPanel) {
-    // MO2 在切换模组时可能重建「内容」页，发现被换回立即恢复。
-    QWidget* intruder = m_contentsTab->widget(m_contentsIndex);
-    if (intruder) {
-      m_contentsTab->removeTab(m_contentsIndex);
-      intruder->hide();
-      intruder->setParent(m_mainWindow);
-    }
-    m_contentsTab->insertTab(m_contentsIndex, m_contentsPanel,
-                             QStringLiteral("内容"));
-    m_contentsTab->setCurrentIndex(m_contentsIndex);
-    logLine(QStringLiteral("ui: Contents tab re-applied"));
+  } else {
+    syncContentsOverlay();
   }
   const int created =
       nsc::ensureNscModJsonAll(m_Organizer->basePath() + QStringLiteral("/mods"));

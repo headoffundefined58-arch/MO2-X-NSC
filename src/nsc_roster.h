@@ -35,6 +35,10 @@ struct VanillaRow {
 /// 供编辑器按原版顺序显示 0..7 页的头像、角色码与时装列表。
 QList<VanillaRow> vanillaRows(const QString& game);
 
+/// 读任意 characterSelectParam.xfbin 中的 CSP_code 列表（保持记录顺序）。
+/// 用于识别启用模组的 ADD 时装 / 替换时装对应的忍者代码。
+QStringList readSelectParamCodes(const QString& path);
+
 /// 一个 CSP_code 的显式分配（来自 ini 的 [code] section）。
 /// page/slot/costume = -1 表示该字段未在 ini 中显式给出。
 struct Assign {

@@ -56,6 +56,7 @@ add_library(nsc_plugin MODULE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_icon_source.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_icon_source.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_resources.qrc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_vanilla.qrc"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nsc_icons.qrc")
 target_include_directories(nsc_plugin PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/uibase/src"

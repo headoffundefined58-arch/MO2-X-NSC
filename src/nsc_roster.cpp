@@ -51,6 +51,47 @@ QByteArray recordCode(const QByteArray& b, int recordAddr)
   return stringAt(b, int(at));
 }
 
+QStringList readSelectParamCodes(const QString& path)
+{
+  QFile f(path);
+  if (!f.open(QIODevice::ReadOnly)) return QStringList();
+  const QByteArray b = f.readAll();
+  f.close();
+
+  int sof = -1, n = 0;
+  for (int s = 0x100; s + 16 <= b.size() && s < 0x400; s += 4) {
+    const quint32 v = le32(b, s);
+    if (v == 1000 || v == 1001 || v == 1002) {
+      const quint32 c = le32(b, s + 4);
+      if (c > 0 && c < 40000) { sof = s; n = int(c); break; }
+    }
+  }
+  if (sof < 0) return QStringList();
+
+  QStringList out;
+  for (const int recSize : {0x140, 216}) {
+    const int ent = sof + 0x10;
+    QStringList found;
+    for (int i = 0; i < n; ++i) {
+      const int e = ent + i * recSize;
+      if (e + recSize > b.size()) break;
+      const QByteArray code = recordCode(b, e);
+      if (code.isEmpty() || code.size() < 4 || code.size() > 8) continue;
+      bool ok = true;
+      for (char ch : code) {
+        const char c = (ch >= 'A' && ch <= 'Z') ? ch - 'A' + 'a' : ch;
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z'))) { ok = false; break; }
+      }
+      if (!ok) continue;
+      const QString s = QString::fromLatin1(code).toLower();
+      if (!found.contains(s)) found.append(s);
+    }
+    // 合法 CSP_code 至少有一条；否则试另一种记录长度。
+    if (!found.isEmpty()) { out = found; break; }
+  }
+  return out;
+}
+
 /// 读 modlist.txt 里 '+' 开头的启用模组名。
 /// modlistFile 由 MO2 IOrganizer::profilePath() + "/modlist.txt" 提供（不硬编码）。
 QStringList enabledMods(const QString& modlistFile)

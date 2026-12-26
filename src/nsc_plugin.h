@@ -104,15 +104,18 @@ private:
   // 把单个 mod 目录就地编译成成品（已编译过则直接返回 true）。
   // 这是唯一还需要 Python 的一步：调官方 .NET 编译器合并全局表。
   bool compileModInPlace(const QString& modDir);
-  /// 替换 MO2 右侧「内容」标签页为 NSC 头像+卡片面板，并挂钩左侧模组选中（仅 NSC / NS4）。
+  /// 替换 MO2 右侧「内容」标签页为 NSC 时装列表，并挂钩左侧模组选中（仅 NSC / NS4）。
   void attachRightGallery(QMainWindow* window);
+  /// 覆盖面板几何同步 + 保持置顶。
+  void syncContentsOverlay();
   /// 每次 MO2 刷新 / 模组变更后自动补齐 nsc_mod.json（幂等，不覆盖已有）。
   void ensureDescriptorsNow();
   static void logLine(const QString& message);
 
+  bool eventFilter(QObject* obj, QEvent* event) override;
+
   QTimer* m_descTimer = nullptr;
   QPointer<QMainWindow> m_mainWindow;
+  QPointer<QWidget> m_contentsHost;
   QPointer<QWidget> m_contentsPanel;
-  QPointer<class QTabWidget> m_contentsTab;
-  int m_contentsIndex = -1;
 };
