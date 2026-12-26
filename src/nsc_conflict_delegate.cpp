@@ -13,17 +13,16 @@ namespace {
 // MO2 列顺序：0=模组名称, 1=冲突, 2=优先级...
 constexpr int kConflictColumn = 1;
 
-// 橙色/黄色闪电与箭头、灰色冗余闪电：这些是「同名文件冲突」标识，需要去掉。
-// 保留绿色 +(覆盖)、红色 -(被覆盖)、蓝色(松散文件)。
-bool isSameNameConflictPixel(int r, int g, int b)
+// NSC/NS4 实例：只移除「相同文件冲突」图标上的覆盖/被覆盖角标
+// （绿色 + / 红色 -），完整保留 MO2 原版冲突闪电/箭头与松散标识的像素质量。
+bool isOverwriteMarkPixel(int r, int g, int b)
 {
-  // 橙/黄闪电与箭头：暖色（红>=绿、绿>蓝），含半透明抗锯齿残影；
-  // 绿色 +(覆盖) 绿>红 且红色 -(被覆盖) 蓝>绿，都不命中。
-  if (r > 35 && r >= g - 10 && r > b + 8 && g > b + 2) {
+  // 绿色 + 覆盖角标：绿色明显高于红蓝。
+  if (g > r + 8 && g > b + 8) {
     return true;
   }
-  // 灰色冗余闪电：低饱和度中等亮度。
-  if (r > 50 && qAbs(r - g) < 28 && qAbs(g - b) < 28) {
+  // 红色 - 被覆盖角标：暗红，红明显高于绿蓝。
+  if (r > 90 && g < 100 && b < 110 && r > g + 35) {
     return true;
   }
   return false;
@@ -36,13 +35,13 @@ NscConflictDelegate::NscConflictDelegate(QStyledItemDelegate* base,
     : QStyledItemDelegate(parent), m_base(base)
 {}
 
-void NscConflictDelegate::stripConflictMarks(QImage& image)
+void NscConflictDelegate::stripOverwriteMarks(QImage& image)
 {
   for (int y = 0; y < image.height(); ++y) {
     for (int x = 0; x < image.width(); ++x) {
       const QColor c = image.pixelColor(x, y);
       if (c.alpha() == 0) continue;
-      if (isSameNameConflictPixel(c.red(), c.green(), c.blue())) {
+      if (isOverwriteMarkPixel(c.red(), c.green(), c.blue())) {
         image.setPixelColor(x, y, QColor(0, 0, 0, 0));
       }
     }
@@ -71,7 +70,7 @@ void NscConflictDelegate::paint(QPainter* painter,
   if (img.format() != QImage::Format_ARGB32) {
     img = img.convertToFormat(QImage::Format_ARGB32);
   }
-  stripConflictMarks(img);
+  stripOverwriteMarks(img);
   painter->drawPixmap(option.rect.topLeft(), QPixmap::fromImage(img));
 }
 

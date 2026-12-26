@@ -7,8 +7,8 @@ class QAbstractItemView;
 class QImage;
 class QWidget;
 
-/// NSC/NS4 专用：MO2「冲突」列只保留松散标识(蓝)与覆盖标识(绿+/红-)，
-/// 去掉橙色/黄色/灰色闪电与箭头（同名文件冲突标识）。
+/// NSC/NS4 专用：MO2「冲突」列移除相同文件冲突的覆盖/被覆盖角标(绿+/红-)，
+/// 完整保留 MO2 原版冲突闪电/箭头与松散标识。
 class NscConflictDelegate : public QStyledItemDelegate
 {
   Q_OBJECT
@@ -22,7 +22,7 @@ public:
                  const QModelIndex& index) const override;
 
 private:
-  static void stripConflictMarks(QImage& image);
+  static void stripOverwriteMarks(QImage& image);
 
   QStyledItemDelegate* m_base = nullptr;
 };
