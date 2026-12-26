@@ -19,6 +19,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTimer>
+#include <QTreeView>
 #include <QVBoxLayout>
 #include <QVariant>
 #include <QVector>
@@ -327,26 +328,36 @@ void NscRightPanel::selectCodeInModList(const QString& code)
   if (owners.isEmpty()) return;
 
   auto* model = m_modView->model();
-  const QStringList cols = owners;
-  for (const QString& internal : cols) {
+  auto findIndex = [&](auto&& self, const QModelIndex& parent,
+                       const QStringList& wants) -> QModelIndex {
+    for (int r = 0; r < model->rowCount(parent); ++r) {
+      const QModelIndex idx = model->index(r, 0, parent);
+      const QString shown = model->data(idx, Qt::DisplayRole).toString();
+      for (const QString& want : wants) {
+        if (shown.compare(want, Qt::CaseInsensitive) == 0) return idx;
+      }
+      const QModelIndex hit = self(self, idx, wants);
+      if (hit.isValid()) return hit;
+    }
+    return QModelIndex();
+  };
+  for (const QString& internal : owners) {
     QStringList texts;
     texts << internal;
     if (m_organizer && m_organizer->modList()) {
       texts << m_organizer->modList()->displayName(internal);
     }
-    for (const QString& want : texts) {
-      for (int r = 0; r < model->rowCount(); ++r) {
-        const QModelIndex idx = model->index(r, 0);
-        const QString shown = model->data(idx, Qt::DisplayRole).toString();
-        if (shown.compare(want, Qt::CaseInsensitive) != 0) continue;
-        m_modView->scrollTo(idx, QAbstractItemView::PositionAtCenter);
-        if (m_modView->selectionModel()) {
-          m_modView->selectionModel()->setCurrentIndex(
-              idx, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
-        }
-        return;
-      }
+    const QModelIndex hit = findIndex(findIndex, QModelIndex(), texts);
+    if (!hit.isValid()) continue;
+    if (auto* tree = qobject_cast<QTreeView*>(m_modView)) {
+      tree->expand(hit.parent());
     }
+    m_modView->scrollTo(hit, QAbstractItemView::PositionAtCenter);
+    if (m_modView->selectionModel()) {
+      m_modView->selectionModel()->setCurrentIndex(
+          hit, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    }
+    return;
   }
 }
 
