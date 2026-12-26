@@ -2,17 +2,14 @@
 
 #include <QAbstractItemModel>
 #include <QAbstractItemView>
-#include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
 #include <QEvent>
 #include <QFile>
 #include <QFileInfo>
 #include <QFontDatabase>
-#include <QFontMetrics>
 #include <QFrame>
 #include <QGridLayout>
-#include <QHBoxLayout>
 #include <QItemSelectionModel>
 #include <QLabel>
 #include <QLayout>
@@ -20,12 +17,10 @@
 #include <QRegularExpression>
 #include <QScrollArea>
 #include <QScrollBar>
-#include <QSplitter>
 #include <QTimer>
 #include <QTreeView>
 #include <QVBoxLayout>
 #include <QVariant>
-#include <QVector>
 
 #include "imoinfo.h"
 #include "nsc_meta.h"
@@ -33,11 +28,10 @@
 
 namespace {
 
-constexpr int kColumns = 4;
+constexpr int kColumns = 6;
 constexpr int kAvatarW = 76;
 constexpr int kAvatarH = 86;
 constexpr int kAvatarSide = 52;
-constexpr int kCostumeSide = 32;
 
 const char* kAvatarOff =
     "#nscAvatarCell{background:transparent;border:1px solid #454f5b;"
@@ -48,15 +42,6 @@ const char* kAvatarActive =
 const char* kAvatarOn =
     "#nscAvatarCell{background:#d8f3ff;border:2px solid #00a8e8;"
     "border-radius:5px;}";
-const char* kCostumeOff =
-    "#nscCostumeRow{background:transparent;border:1px solid #333d48;"
-    "border-radius:4px;}";
-const char* kCostumeMod =
-    "#nscCostumeRow{background:#1c3d52;border:1px solid #2f8fc0;"
-    "border-radius:4px;}";
-const char* kCostumeOn =
-    "#nscCostumeRow{background:#d8f3ff;border:1px solid #00a8e8;"
-    "border-radius:4px;}";
 
 QFont cjkFont(const QFont& base)
 {
@@ -114,19 +99,6 @@ bool sameNinja(const QString& a, const QString& b)
 
 }  // namespace
 
-QString NscRightPanel::elideText(const QString& text, int maxChars,
-                                 const QFont& font)
-{
-  QString t = text;
-  t.replace(QLatin1Char('\r'), QLatin1Char(' '));
-  t.replace(QLatin1Char('\n'), QLatin1Char(' '));
-  t = t.simplified();
-  const QFontMetrics fm(font);
-  const int charW = fm.horizontalAdvance(QStringLiteral("中"));
-  return fm.elidedText(t, Qt::ElideRight,
-                       maxChars * (charW > 1 ? charW : 1));
-}
-
 NscRightPanel::NscRightPanel(MOBase::IOrganizer* organizer, const QString& game,
                              QAbstractItemView* modView, QWidget* parent)
     : QWidget(parent), m_organizer(organizer), m_game(game), m_modView(modView)
@@ -141,41 +113,18 @@ NscRightPanel::NscRightPanel(MOBase::IOrganizer* organizer, const QString& game,
   m_summary->setStyleSheet(QStringLiteral("color:#9aa7b4;font-size:8pt;"));
   outer->addWidget(m_summary);
 
-  auto* split = new QSplitter(Qt::Horizontal, this);
-  split->setHandleWidth(4);
-  split->setChildrenCollapsible(false);
-
-  // 左半：编辑器表单顺序的原版忍者头像 + 底部 ADD 忍者提示。
-  m_avatarScroll = new QScrollArea(split);
-  m_avatarScroll->setWidgetResizable(true);
-  m_avatarScroll->setFrameShape(QFrame::NoFrame);
-  m_avatarScroll->setStyleSheet(QStringLiteral("background:transparent;"));
-  auto* avatarHost = new QWidget(m_avatarScroll);
-  m_avatarGrid = new QGridLayout(avatarHost);
-  m_avatarGrid->setContentsMargins(2, 2, 2, 2);
-  m_avatarGrid->setHorizontalSpacing(3);
-  m_avatarGrid->setVerticalSpacing(3);
-  m_avatarGrid->setAlignment(Qt::AlignTop | Qt::AlignLeft);
-  m_avatarScroll->setWidget(avatarHost);
-  split->addWidget(m_avatarScroll);
-
-  // 右半：选中忍者对应的时装列表。
-  m_costumeScroll = new QScrollArea(split);
-  m_costumeScroll->setWidgetResizable(true);
-  m_costumeScroll->setFrameShape(QFrame::NoFrame);
-  m_costumeScroll->setStyleSheet(QStringLiteral("background:transparent;"));
-  auto* costumeHost = new QWidget(m_costumeScroll);
-  m_costumeBox = new QVBoxLayout(costumeHost);
-  m_costumeBox->setContentsMargins(2, 2, 2, 2);
-  m_costumeBox->setSpacing(3);
-  m_costumeBox->setAlignment(Qt::AlignTop);
-  m_costumeScroll->setWidget(costumeHost);
-  split->addWidget(m_costumeScroll);
-
-  split->setStretchFactor(0, 2);
-  split->setStretchFactor(1, 3);
-  split->setSizes({330, 310});
-  outer->addWidget(split, 1);
+  m_scroll = new QScrollArea(this);
+  m_scroll->setWidgetResizable(true);
+  m_scroll->setFrameShape(QFrame::NoFrame);
+  m_scroll->setStyleSheet(QStringLiteral("background:transparent;"));
+  auto* host = new QWidget(m_scroll);
+  m_grid = new QGridLayout(host);
+  m_grid->setContentsMargins(2, 2, 2, 2);
+  m_grid->setHorizontalSpacing(3);
+  m_grid->setVerticalSpacing(3);
+  m_grid->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+  m_scroll->setWidget(host);
+  outer->addWidget(m_scroll, 1);
 
   // 头像资源代码集合（编辑器同款资产）。
   QSet<QString> iconCodes;
@@ -345,20 +294,21 @@ QStringList NscRightPanel::ownersForCode(const QString& code) const
   return owners;
 }
 
-void NscRightPanel::scrollToWidget(QScrollArea* area, QWidget* w,
-                                   QLayout* layout)
+void NscRightPanel::scrollToAvatar(const QString& code)
 {
-  if (!area || !w) return;
-  if (layout) layout->activate();
-  const int target = qMax(0, w->y() -
-                               (area->viewport()->height() - w->height()) / 2);
-  area->verticalScrollBar()->setValue(target);
-  area->ensureWidgetVisible(w, 0, 0);
+  auto it = m_avatars.constFind(code);
+  if (it == m_avatars.constEnd() || !m_scroll) return;
+  QWidget* cell = it.value();
+  if (m_grid) m_grid->activate();
+  const int target = qMax(0, cell->y() -
+                               (m_scroll->viewport()->height() -
+                                cell->height()) / 2);
+  m_scroll->verticalScrollBar()->setValue(target);
+  m_scroll->ensureWidgetVisible(cell, 0, 0);
 }
 
 void NscRightPanel::highlight(const QSet<QString>& codes)
 {
-  QString firstAvatar;
   for (const QString& code : m_avatarOrder) {
     auto it = m_avatars.constFind(code);
     if (it == m_avatars.constEnd()) continue;
@@ -366,50 +316,9 @@ void NscRightPanel::highlight(const QSet<QString>& codes)
     for (const QString& c : codes) {
       if (sameNinja(c, code)) { hit = true; break; }
     }
-    if (hit) {
-      it.value()->setStyleSheet(QLatin1String(kAvatarOn));
-      if (firstAvatar.isEmpty()) firstAvatar = code;
-    } else {
-      it.value()->setStyleSheet(QLatin1String(
-          m_activeCodes.contains(code) ? kAvatarActive : kAvatarOff));
-    }
-  }
-  if (!firstAvatar.isEmpty()) m_selectedCode = firstAvatar;
-  buildCostumes();
-}
-
-void NscRightPanel::scrollToCodes(const QSet<QString>& codes)
-{
-  QString firstAvatar, firstCostume;
-  for (const QString& code : m_avatarOrder) {
-    if (firstAvatar.isEmpty()) {
-      for (const QString& c : codes) {
-        if (sameNinja(c, code)) { firstAvatar = code; break; }
-      }
-    }
-  }
-  for (const QString& key : m_costumeOrder) {
-    const QString code = m_costumeCodes.value(key);
-    for (const QString& c : codes) {
-      if (c == code || (c.size() == 4 && sameNinja(c, code))) {
-        if (firstCostume.isEmpty()) firstCostume = key;
-        break;
-      }
-    }
-  }
-  if (!firstAvatar.isEmpty()) {
-    QWidget* w = m_avatars.value(firstAvatar);
-    scrollToWidget(m_avatarScroll, w, m_avatarGrid);
-    QTimer::singleShot(0, this, [this, firstAvatar]() {
-      scrollToWidget(m_avatarScroll, m_avatars.value(firstAvatar), m_avatarGrid);
-    });
-  }
-  if (!firstCostume.isEmpty()) {
-    QWidget* w = m_costumes.value(firstCostume);
-    scrollToWidget(m_costumeScroll, w, m_costumeBox);
-    QTimer::singleShot(0, this, [this, firstCostume]() {
-      scrollToWidget(m_costumeScroll, m_costumes.value(firstCostume), m_costumeBox);
-    });
+    it.value()->setStyleSheet(QLatin1String(
+        hit ? kAvatarOn
+            : (m_activeCodes.contains(code) ? kAvatarActive : kAvatarOff)));
   }
 }
 
@@ -464,32 +373,15 @@ bool NscRightPanel::eventFilter(QObject* obj, QEvent* event)
   for (auto it = m_avatars.constBegin(); it != m_avatars.constEnd(); ++it) {
     if (it.value() != obj) continue;
     if (press) {
-      m_selectedCode = it.key();
       highlight({it.key()});
       m_suppressSelectMod = true;
       selectCodeInModList(it.key(), false);
       m_suppressSelectMod = false;
     }
     if (dbl) {
+      scrollToAvatar(it.key());
       m_suppressSelectMod = true;
       selectCodeInModList(it.key(), true);
-      m_suppressSelectMod = false;
-    }
-    return true;
-  }
-  for (auto it = m_costumes.constBegin(); it != m_costumes.constEnd(); ++it) {
-    if (it.value() != obj) continue;
-    if (press) {
-      for (auto c = m_costumes.constBegin(); c != m_costumes.constEnd(); ++c) {
-        const QString code = m_costumeCodes.value(c.key());
-        c.value()->setStyleSheet(QLatin1String(
-            m_codeMods.contains(code) ? kCostumeMod : kCostumeOff));
-      }
-      it.value()->setStyleSheet(QLatin1String(kCostumeOn));
-    }
-    if (press || dbl) {
-      m_suppressSelectMod = true;
-      selectCodeInModList(m_costumeCodes.value(it.key()), dbl);
       m_suppressSelectMod = false;
     }
     return true;
@@ -497,110 +389,9 @@ bool NscRightPanel::eventFilter(QObject* obj, QEvent* event)
   return QWidget::eventFilter(obj, event);
 }
 
-QWidget* NscRightPanel::costumeRow(const QString& code, const QString& title,
-                                   int page, int slot,
-                                   const QSet<QString>& iconCodes)
-{
-  const QStringList owners = ownersForCode(code);
-  const bool modded = !owners.isEmpty();
-  auto* row = new QFrame();
-  row->setObjectName(QStringLiteral("nscCostumeRow"));
-  row->setStyleSheet(QLatin1String(modded ? kCostumeMod : kCostumeOff));
-  row->setCursor(modded ? Qt::PointingHandCursor : Qt::ArrowCursor);
-  row->installEventFilter(this);
-  auto* h = new QHBoxLayout(row);
-  h->setContentsMargins(4, 2, 4, 2);
-  h->setSpacing(5);
-
-  auto* img = new QLabel(row);
-  img->setFixedSize(kCostumeSide, kCostumeSide);
-  img->setAlignment(Qt::AlignCenter);
-  const QString iconPath = iconForCode(code, iconCodes);
-  if (!iconPath.isEmpty()) {
-    const QPixmap pm(iconPath);
-    if (!pm.isNull()) {
-      img->setPixmap(pm.scaled(kCostumeSide, kCostumeSide,
-                               Qt::KeepAspectRatio, Qt::SmoothTransformation));
-    }
-  }
-  h->addWidget(img);
-
-  auto* lbl = new QLabel(elideText(title + QStringLiteral("  ") + code,
-                                   18, cjkFont(font())), row);
-  lbl->setFont(cjkFont(lbl->font()));
-  lbl->setStyleSheet(QStringLiteral("color:#d4e0ec;font-size:8pt;"));
-  h->addWidget(lbl, 1);
-
-  auto* src = new QLabel(modded ? QStringLiteral("模组") : QStringLiteral("原版"), row);
-  src->setFont(cjkFont(src->font()));
-  src->setStyleSheet(modded ? QStringLiteral("color:#7fd1ff;font-size:7pt;")
-                            : QStringLiteral("color:#7f8fa0;font-size:7pt;"));
-  h->addWidget(src);
-
-  QString tip = code;
-  if (page >= 0) tip += QStringLiteral(" · 第%1页 格%2").arg(page + 1).arg(slot);
-  if (modded) tip += QStringLiteral("\n") + owners.join(QStringLiteral("、"));
-  else tip += QStringLiteral("\n原版时装");
-  row->setToolTip(tip);
-  return row;
-}
-
-void NscRightPanel::buildCostumes()
-{
-  while (QLayoutItem* item = m_costumeBox->takeAt(0)) {
-    if (QWidget* w = item->widget()) w->deleteLater();
-    delete item;
-  }
-  m_costumes.clear();
-  m_costumeOrder.clear();
-  m_costumeCodes.clear();
-  const QSet<QString> iconCodes =
-      property("nscIconCodes").value<QSet<QString>>();
-  const QList<nsc::Roster::VanillaRow> vanilla =
-      nsc::Roster::vanillaRows(m_game);
-
-  if (m_selectedCode.isEmpty()) {
-    auto* hint = new QLabel(QStringLiteral("选择左侧忍者查看其时装"), this);
-    hint->setFont(cjkFont(hint->font()));
-    hint->setStyleSheet(QStringLiteral("color:#7f8fa0;font-size:8pt;"));
-    m_costumeBox->addWidget(hint);
-    return;
-  }
-
-  QSet<QString> seen;
-  for (const auto& row : vanilla) {
-    const QString code = QString::fromLatin1(row.code).trimmed().toLower();
-    if (!validCode(code) || !sameNinja(code, m_selectedCode)) continue;
-    const QString key = QStringLiteral("%1#%2").arg(code).arg(row.costume);
-    seen.insert(code);
-    auto* cell = costumeRow(code, QStringLiteral("时装%1").arg(row.costume),
-                            row.page, row.slot, iconCodes);
-    m_costumeBox->addWidget(cell);
-    m_costumes.insert(key, cell);
-    m_costumeCodes.insert(key, code);
-    m_costumeOrder.append(key);
-  }
-  QStringList extras;
-  for (const QString& code : m_activeCodes) {
-    if (sameNinja(code, m_selectedCode) && !seen.contains(code)) {
-      extras.append(code);
-    }
-  }
-  extras.sort();
-  for (const QString& code : extras) {
-    const QString key = code + QStringLiteral("#mod");
-    auto* cell = costumeRow(code, QStringLiteral("模组时装"), -1, -1, iconCodes);
-    m_costumeBox->addWidget(cell);
-    m_costumes.insert(key, cell);
-    m_costumeCodes.insert(key, code);
-    m_costumeOrder.append(key);
-  }
-  m_costumeBox->addStretch(1);
-}
-
 void NscRightPanel::buildRoster()
 {
-  while (QLayoutItem* item = m_avatarGrid->takeAt(0)) {
+  while (QLayoutItem* item = m_grid->takeAt(0)) {
     if (QWidget* w = item->widget()) w->deleteLater();
     delete item;
   }
@@ -687,33 +478,21 @@ void NscRightPanel::buildRoster()
     if (!owners.isEmpty()) tip += QStringLiteral("\n") + owners.join(QStringLiteral("、"));
     cell->setToolTip(tip);
 
-    m_avatarGrid->addWidget(cell, index / kColumns, index % kColumns);
+    m_grid->addWidget(cell, index / kColumns, index % kColumns);
     m_avatars.insert(code, cell);
     m_avatarOrder.append(code);
   };
 
   int idx = 0;
-  for (const QString& code : baseCodes) {
-    addAvatar(code, idx++, false);
-  }
-  if (!addList.isEmpty()) {
-    auto* sep = new QLabel(QStringLiteral("— 启用的 ADD 忍者 —"), this);
-    sep->setFont(cjkFont(sep->font()));
-    sep->setStyleSheet(QStringLiteral("color:#7fd1ff;font-size:8pt;"));
-    m_avatarGrid->addWidget(sep, idx / kColumns, 0, 1, kColumns);
-    ++idx;
-    for (const QString& code : addList) {
-      addAvatar(code, idx++, true);
-    }
-  }
+  for (const QString& code : baseCodes) addAvatar(code, idx++, false);
+  for (const QString& code : addList) addAvatar(code, idx++, true);
 
   if (m_summary) {
     m_summary->setText(
-        QStringLiteral("已启用 %1 个 · 原版忍者 %2 位 · 启用 ADD 忍者 %3 位 · 时装 %4 项")
+        QStringLiteral("已启用 %1 个 · 原版忍者 %2 位 · 启用 ADD 忍者 %3 位")
             .arg(m_enabledNames.size())
             .arg(baseCodes.size())
-            .arg(addList.size())
-            .arg(vanilla.size()));
+            .arg(addList.size()));
   }
 }
 
@@ -737,7 +516,15 @@ void NscRightPanel::scrollToMod(const QString& modName)
   const QSet<QString> codes =
       modName.isEmpty() ? QSet<QString>() : codesForMod(modDir);
   highlight(codes);
-  scrollToCodes(codes);
+  for (const QString& code : m_avatarOrder) {
+    for (const QString& c : codes) {
+      if (sameNinja(c, code)) {
+        scrollToAvatar(code);
+        QTimer::singleShot(0, this, [this, code]() { scrollToAvatar(code); });
+        return;
+      }
+    }
+  }
 }
 
 void NscRightPanel::tick()
@@ -755,13 +542,8 @@ void NscRightPanel::refresh()
   m_lastStamp = fi.exists()
                     ? QString::number(fi.lastModified().toMSecsSinceEpoch())
                     : QStringLiteral("<missing>");
-
   const QString old = m_currentMod;
   buildRoster();
-  if (m_selectedCode.isEmpty() || !m_avatars.contains(m_selectedCode)) {
-    if (!m_avatarOrder.isEmpty()) m_selectedCode = m_avatarOrder.first();
-  }
-  buildCostumes();
   if (!old.isEmpty() &&
       QFileInfo(modsDir() + QLatin1Char('/') + old).isDir()) {
     m_currentMod.clear();
