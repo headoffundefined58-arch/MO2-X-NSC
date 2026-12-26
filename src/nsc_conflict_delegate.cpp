@@ -6,6 +6,7 @@
 #include <QImage>
 #include <QPainter>
 #include <QPixmap>
+#include <QTreeView>
 
 namespace {
 
@@ -89,18 +90,21 @@ void installNscConflictDelegate(QAbstractItemView* modView)
     return;
   }
   // 确认该列确实是「冲突」列，避免在非 NSC 布局或列序变化时误改。
-  if (auto* header = view->header()) {
-    if (header->count() > kConflictColumn) {
-      const QString title = header->model()
-                                ? header->model()
-                                      ->headerData(kConflictColumn, Qt::Horizontal,
-                                                   Qt::DisplayRole)
-                                      .toString()
-                                      .trimmed()
-                                : QString();
-      if (!title.isEmpty() && title != QStringLiteral("冲突") &&
-          title.compare(QStringLiteral("Conflicts"), Qt::CaseInsensitive) != 0) {
-        return;
+  auto* tree = qobject_cast<QTreeView*>(view);
+  if (tree) {
+    if (auto* header = tree->header()) {
+      if (header->count() > kConflictColumn) {
+        const QString title =
+            header->model()
+                ? header->model()
+                      ->headerData(kConflictColumn, Qt::Horizontal, Qt::DisplayRole)
+                      .toString()
+                      .trimmed()
+                : QString();
+        if (!title.isEmpty() && title != QStringLiteral("冲突") &&
+            title.compare(QStringLiteral("Conflicts"), Qt::CaseInsensitive) != 0) {
+          return;
+        }
       }
     }
   }
