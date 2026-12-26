@@ -8,10 +8,9 @@
 
 class QAbstractItemView;
 class QGridLayout;
+class QLayout;
 class QLabel;
 class QScrollArea;
-class QSplitter;
-class QTimer;
 class QVBoxLayout;
 
 namespace MOBase {
@@ -19,9 +18,11 @@ class IOrganizer;
 }
 
 /// 替换 MO2 右侧「内容」页的 NSC 忍者/时装面板（仅 NSC / NS4 实例启用）。
-/// 左半：按 NSC 管理器编辑器表单顺序排列的忍者头像，头像下方是忍者代码；
-/// 右半：选中忍者的全部时装（原版时装 + 已启用模组的 ADD / 替换时装）。
-/// 左侧 MO2 模组选中 → 忍者头像滚动定位并高亮，右侧显示其时装；
+/// 左半：仅列出启用的 ADD 忍者（添加忍者，来自 kind=add 模组），
+///       头像用编辑器同款资产，头像下方是忍者代码；
+/// 右半：原版忍者的全部时装（按 NSC 管理器编辑器表单顺序），
+///       以及启用模组的替换 / 新增时装，标出「原版 / 模组」。
+/// 左侧 MO2 模组选中 → 对应头像 / 时装滚动定位并高亮；
 /// 点击头像或时装 → 左侧 MO2 模组列表滚动定位到对应模组。
 class NscRightPanel : public QWidget
 {
@@ -47,13 +48,14 @@ private:
   QString modlistPath() const;
   QStringList enabledMods(const QString& path) const;
   void buildRoster();
-  void buildCostumes();
-  QSet<QString> codesForMod(const QString& modDir);
+  QWidget* costumeRow(const QString& code, const QString& title,
+                      int page, int slot, const QSet<QString>& iconCodes);
   void highlight(const QSet<QString>& codes);
-  void scrollToAvatar(const QString& code);
+  void scrollToWidget(QScrollArea* area, QWidget* w, QLayout* layout);
   void selectCodeInModList(const QString& code);
   QStringList ownersForCode(const QString& code) const;
-  static QString sanitizeKey(const QString& s);
+  QSet<QString> codesForMod(const QString& modDir);
+  static QString modKind(const QString& modDir);
   static QString elideText(const QString& text, int maxChars, const QFont& font);
 
   MOBase::IOrganizer* m_organizer = nullptr;
@@ -66,11 +68,14 @@ private:
   QVBoxLayout* m_costumeBox = nullptr;
   QMap<QString, QWidget*> m_avatars;
   QStringList m_avatarOrder;
+  QMap<QString, QWidget*> m_costumes;
+  QStringList m_costumeOrder;
+  QMap<QString, QString> m_costumeCodes;
   QMap<QString, QStringList> m_codeMods;
   QSet<QString> m_allCodes;
   QSet<QString> m_activeCodes;
-  QString m_selectedCode;
   QString m_currentMod;
+  bool m_suppressSelectMod = false;
   QString m_lastStamp;
   QStringList m_enabledNames;
   QTimer* m_timer = nullptr;
