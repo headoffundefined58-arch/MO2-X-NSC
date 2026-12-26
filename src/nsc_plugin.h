@@ -8,12 +8,14 @@
 #include "iplugingame.h"
 
 #include <QObject>
+#include <QPointer>
 #include <QSet>
 #include <QString>
 #include <QStringList>
 #include <set>
 #include <memory>
 
+class QDockWidget;
 class QMainWindow;
 class QTimer;
 
@@ -106,4 +108,6 @@ private:
   static void logLine(const QString& message);
 
   QTimer* m_descTimer = nullptr;
+  QPointer<QMainWindow> m_mainWindow;
+  QPointer<QDockWidget> m_galleryDock;
 };

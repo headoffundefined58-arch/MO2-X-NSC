@@ -301,35 +301,39 @@ bool NscInstaller::init(MOBase::IOrganizer* organizer)
     return confirmAndCompile();  // 确认后编译；失败返回 false，阻止游戏启动
   });
 
-  // 仅 NSC / NS4 实例：右侧画廊面板 + 刷新自动补写 nsc_mod.json。
-  if (isSupportedGame()) {
-    m_Organizer->onUserInterfaceInitialized([this](QMainWindow* window) {
-      attachRightGallery(window);
-      ensureDescriptorsNow();
-    });
-    if (auto* modList = m_Organizer->modList()) {
-      modList->onModInstalled(
-          [this](MOBase::IModInterface*) { ensureDescriptorsNow(); });
-      modList->onModStateChanged(
-          [this](const std::map<QString, MOBase::IModList::ModStates>&) {
-            ensureDescriptorsNow();
-          });
-      modList->onModMoved(
-          [this](const QString&, int, int) { ensureDescriptorsNow(); });
-    }
-    m_descTimer = new QTimer(this);
-    m_descTimer->setInterval(1500);
-    connect(m_descTimer, &QTimer::timeout, this,
-            &NscInstaller::ensureDescriptorsNow);
-    m_descTimer->start();
+  // 右侧画廊面板 + 刷新自动补写 nsc_mod.json。
+  // 注意：init() 阶段 managedGame() 可能尚未就绪（实测为 nullptr），
+  // 游戏隔离判据必须推迟到 UI 就绪 / 定时器回调里执行，不能在这里提前 return。
+  m_Organizer->onUserInterfaceInitialized([this](QMainWindow* window) {
+    attachRightGallery(window);
+    ensureDescriptorsNow();
+  });
+  if (auto* modList = m_Organizer->modList()) {
+    modList->onModInstalled(
+        [this](MOBase::IModInterface*) { ensureDescriptorsNow(); });
+    modList->onModStateChanged(
+        [this](const std::map<QString, MOBase::IModList::ModStates>&) {
+          ensureDescriptorsNow();
+        });
+    modList->onModMoved(
+        [this](const QString&, int, int) { ensureDescriptorsNow(); });
   }
+  m_descTimer = new QTimer(this);
+  m_descTimer->setInterval(1500);
+  connect(m_descTimer, &QTimer::timeout, this,
+          &NscInstaller::ensureDescriptorsNow);
+  m_descTimer->start();
 
   return true;
 }
 
 void NscInstaller::attachRightGallery(QMainWindow* window)
 {
-  if (!window || !isSupportedGame()) {
+  if (!window) {
+    return;
+  }
+  m_mainWindow = window;
+  if (m_galleryDock || !isSupportedGame()) {
     return;
   }
   auto* dock = new QDockWidget(QStringLiteral("NSC 模组画廊"), window);
@@ -340,6 +344,7 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
   dock->setWidget(new NscRightPanel(m_Organizer, dock));
   window->addDockWidget(Qt::RightDockWidgetArea, dock);
   dock->show();
+  m_galleryDock = dock;
   logLine(QStringLiteral("ui: right NSC gallery attached"));
 }
 
@@ -347,6 +352,9 @@ void NscInstaller::ensureDescriptorsNow()
 {
   if (!isSupportedGame() || !m_Organizer) {
     return;
+  }
+  if (m_mainWindow && !m_galleryDock) {
+    attachRightGallery(m_mainWindow);
   }
   const int created =
       nsc::ensureNscModJsonAll(m_Organizer->basePath() + QStringLiteral("/mods"));
