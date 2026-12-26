@@ -384,8 +384,14 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
   QTabWidget* tabs = nullptr;
   int contentsIdx = -1;
   for (QTabWidget* tw : window->findChildren<QTabWidget*>()) {
+    QStringList labels;
+    for (int i = 0; i < tw->count(); ++i) labels << tw->tabText(i).trimmed();
+    logLine(QStringLiteral("ui: QTabWidget ") + tw->objectName() +
+            QStringLiteral(" visible=%1 tabs=[%2]")
+                .arg(tw->isVisible() ? 1 : 0, labels.join(QStringLiteral(","))));
+    if (tabs) continue;
     for (int i = 0; i < tw->count(); ++i) {
-      const QString label = tw->tabText(i).trimmed();
+      const QString label = labels.at(i);
       if (label == QStringLiteral("内容") ||
           label.compare(QStringLiteral("Contents"), Qt::CaseInsensitive) == 0) {
         tabs = tw;
@@ -393,7 +399,6 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
         break;
       }
     }
-    if (tabs) break;
   }
   if (!tabs) {
     logLine(QStringLiteral("ui: Contents tab not found"));
@@ -409,6 +414,8 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
   auto* panel = new NscRightPanel(m_Organizer, tabs);
   tabs->insertTab(contentsIdx, panel, QStringLiteral("内容"));
   m_contentsPanel = panel;
+  m_contentsTab = tabs;
+  m_contentsIndex = contentsIdx;
 
   // 挂钩 MO2 左侧模组列表选中变化，驱动头像高亮与卡片高亮。
   QAbstractItemView* modView = nullptr;
@@ -443,6 +450,19 @@ void NscInstaller::ensureDescriptorsNow()
   }
   if (!m_contentsPanel) {
     attachRightGallery(m_mainWindow);
+  } else if (m_contentsTab && m_contentsIndex >= 0 &&
+             m_contentsTab->widget(m_contentsIndex) != m_contentsPanel) {
+    // MO2 在切换模组时可能重建「内容」页，发现被换回立即恢复。
+    QWidget* intruder = m_contentsTab->widget(m_contentsIndex);
+    if (intruder) {
+      m_contentsTab->removeTab(m_contentsIndex);
+      intruder->hide();
+      intruder->setParent(m_mainWindow);
+    }
+    m_contentsTab->insertTab(m_contentsIndex, m_contentsPanel,
+                             QStringLiteral("内容"));
+    m_contentsTab->setCurrentIndex(m_contentsIndex);
+    logLine(QStringLiteral("ui: Contents tab re-applied"));
   }
   const int created =
       nsc::ensureNscModJsonAll(m_Organizer->basePath() + QStringLiteral("/mods"));

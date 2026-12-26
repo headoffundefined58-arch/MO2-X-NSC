@@ -113,4 +113,6 @@ private:
   QTimer* m_descTimer = nullptr;
   QPointer<QMainWindow> m_mainWindow;
   QPointer<QWidget> m_contentsPanel;
+  QPointer<class QTabWidget> m_contentsTab;
+  int m_contentsIndex = -1;
 };
