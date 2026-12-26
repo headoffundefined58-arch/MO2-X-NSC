@@ -417,15 +417,8 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
   for (QObject* child : host->children()) {
     if (auto* w = qobject_cast<QWidget*>(child)) w->hide();
   }
-  auto* panel = new NscRightPanel(m_Organizer, gameShort(), host);
-  panel->setGeometry(host->rect());
-  panel->raise();
-  panel->show();
-  m_contentsHost = host;
-  m_contentsPanel = panel;
-  host->installEventFilter(this);
 
-  // 挂钩 MO2 左侧模组列表选中变化，驱动对应忍者时装头像高亮。
+  // 挂钩 MO2 左侧模组列表选中变化，驱动对应忍者时装头像高亮与滚动。
   QAbstractItemView* modView = nullptr;
   for (QAbstractItemView* v : window->findChildren<QAbstractItemView*>()) {
     if (v->objectName().contains(QStringLiteral("modList"),
@@ -434,6 +427,14 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
       break;
     }
   }
+  auto* panel = new NscRightPanel(m_Organizer, gameShort(), modView, host);
+  panel->setGeometry(host->rect());
+  panel->raise();
+  panel->show();
+  m_contentsHost = host;
+  m_contentsPanel = panel;
+  host->installEventFilter(this);
+
   if (modView && modView->selectionModel()) {
     auto applySelection = [this, panel](const QModelIndex& idx) {
       if (!idx.isValid()) return;

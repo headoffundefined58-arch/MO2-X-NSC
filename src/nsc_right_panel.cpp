@@ -1,19 +1,26 @@
 #include "nsc_right_panel.h"
 
+#include <QAbstractItemModel>
+#include <QAbstractItemView>
 #include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
+#include <QEvent>
 #include <QFile>
 #include <QFileInfo>
 #include <QFontDatabase>
 #include <QFontMetrics>
 #include <QFrame>
 #include <QGridLayout>
+#include <QItemSelectionModel>
 #include <QLabel>
 #include <QPixmap>
+#include <QRegularExpression>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QVariant>
 #include <QVector>
 
 #include "imoinfo.h"
@@ -24,8 +31,8 @@ namespace {
 
 constexpr int kColumns = 5;
 constexpr int kCellW = 78;
-constexpr int kCellH = 88;
-constexpr int kPixmapSide = 56;
+constexpr int kCellH = 102;
+constexpr int kPixmapSide = 52;
 
 const char* kCellStyleOff =
     "#nscCostumeCell{background:transparent;border:1px solid #454f5b;"
@@ -65,6 +72,26 @@ bool validCode(const QString& s)
   return true;
 }
 
+QString iconForCode(const QString& code, const QSet<QString>& iconCodes)
+{
+  if (iconCodes.contains(code)) {
+    return QStringLiteral(":/nsc/icons/") + code + QStringLiteral(".png");
+  }
+  if (code.size() >= 4) {
+    const QString base = code.left(4);
+    const QString base00 = base + QStringLiteral("00");
+    if (iconCodes.contains(base00)) {
+      return QStringLiteral(":/nsc/icons/") + base00 + QStringLiteral(".png");
+    }
+    for (const QString& c : iconCodes) {
+      if (c.startsWith(base)) {
+        return QStringLiteral(":/nsc/icons/") + c + QStringLiteral(".png");
+      }
+    }
+  }
+  return QString();
+}
+
 }  // namespace
 
 QString NscRightPanel::elideText(const QString& text, int maxChars,
@@ -81,8 +108,8 @@ QString NscRightPanel::elideText(const QString& text, int maxChars,
 }
 
 NscRightPanel::NscRightPanel(MOBase::IOrganizer* organizer, const QString& game,
-                             QWidget* parent)
-    : QWidget(parent), m_organizer(organizer), m_game(game)
+                             QAbstractItemView* modView, QWidget* parent)
+    : QWidget(parent), m_organizer(organizer), m_game(game), m_modView(modView)
 {
   setObjectName(QStringLiteral("nscRightPanel"));
   auto* outer = new QVBoxLayout(this);
@@ -108,6 +135,7 @@ NscRightPanel::NscRightPanel(MOBase::IOrganizer* organizer, const QString& game,
   outer->addWidget(m_scroll, 1);
 
   // 头像资源代码集合（编辑器同款资产）。
+  QSet<QString> iconCodes;
   const QDir iconDir(QStringLiteral(":/nsc/icons"));
   const QStringList files = iconDir.entryList(
       QStringList{QStringLiteral("*.png")}, QDir::Files, QDir::Name);
@@ -115,8 +143,17 @@ NscRightPanel::NscRightPanel(MOBase::IOrganizer* organizer, const QString& game,
     if (f.compare(QStringLiteral("template_icon.png"), Qt::CaseInsensitive) == 0)
       continue;
     const QString code = QFileInfo(f).completeBaseName().toLower();
+    if (validCode(code)) iconCodes.insert(code);
+  }
+  m_allCodes = iconCodes;
+
+  // 编辑器表单的全部 CSP_code（含没有独立头像的时装变体）。
+  for (const auto& row : nsc::Roster::vanillaRows(m_game)) {
+    const QString code = QString::fromLatin1(row.code).trimmed().toLower();
     if (validCode(code)) m_allCodes.insert(code);
   }
+  // 用属性传给 buildRoster，避免静态状态跨实例。
+  setProperty("nscIconCodes", QVariant::fromValue(iconCodes));
 
   m_timer = new QTimer(this);
   m_timer->setInterval(2000);
@@ -167,15 +204,12 @@ QStringList NscRightPanel::enabledMods(const QString& path) const
 
 QSet<QString> NscRightPanel::codesForMod(const QString& modDir)
 {
-  const auto cached = m_modCodes.constFind(modDir);
-  if (cached != m_modCodes.constEnd()) return cached.value();
-
   QSet<QString> out;
   auto addCode = [&](const QString& raw) {
     const QString low = raw.trimmed().toLower();
     if (!validCode(low)) return;
-    // 精确 6 位 CSP_code 优先；4 位基码补同角色全部头像。
-    if (m_allCodes.contains(low)) {
+    // 精确 6 位 CSP_code；4 位基码补该角色的全部时装代码。
+    if (m_allCodes.contains(low) && low.size() >= 6) {
       out.insert(low);
     } else if (low.size() == 4) {
       for (const QString& code : m_allCodes) {
@@ -183,6 +217,7 @@ QSet<QString> NscRightPanel::codesForMod(const QString& modDir)
       }
     } else if (low.size() > 4) {
       const QString base4 = low.left(4);
+      if (m_allCodes.contains(low)) out.insert(low);
       for (const QString& code : m_allCodes) {
         if (code.startsWith(base4)) out.insert(code);
       }
@@ -224,24 +259,107 @@ QSet<QString> NscRightPanel::codesForMod(const QString& modDir)
     }
   }
 
-  m_modCodes.insert(modDir, out);
+  // 4) 散铺时装模组：spc/ 与 spcload/ 文件名以 4 位角色基码开头，
+  //    例如 8tmrbod1.xfbin -> 8tmr、3hanprm.bin.xfbin -> 3han。
+  static const QRegularExpression kBaseRe(
+      QStringLiteral("^([0-9][a-z]{3})"), QRegularExpression::CaseInsensitiveOption);
+  for (const QString& sub : {QStringLiteral("spc"), QStringLiteral("spcload")}) {
+    const QDir d(modDir + QLatin1Char('/') + sub);
+    if (!d.exists()) continue;
+    for (const QString& f : d.entryList(QDir::Files | QDir::Hidden)) {
+      const auto m = kBaseRe.match(f);
+      if (m.hasMatch()) addCode(m.captured(1));
+    }
+  }
+
   return out;
+}
+
+void NscRightPanel::scrollToRow(const QString& key)
+{
+  auto it = m_cells.constFind(key);
+  if (it == m_cells.constEnd() || !m_scroll) return;
+  QWidget* cell = it.value();
+  if (m_grid) m_grid->activate();
+  const int target = qMax(0, cell->y() -
+                               (m_scroll->viewport()->height() - cell->height()) / 2);
+  m_scroll->verticalScrollBar()->setValue(target);
+  m_scroll->ensureWidgetVisible(cell, 0, 0);
 }
 
 void NscRightPanel::highlight(const QSet<QString>& codes)
 {
-  for (auto it = m_cells.constBegin(); it != m_cells.constEnd(); ++it) {
-    const bool active = m_cellLabels.contains(it.key());
-    it.value()->setStyleSheet(QLatin1String(
-        codes.contains(it.key()) ? kCellStyleOn
-                                 : (active ? kCellStyleActive : kCellStyleOff)));
-  }
-  for (const QString& code : codes) {
-    if (auto it = m_cells.constFind(code); it != m_cells.constEnd()) {
-      m_scroll->ensureWidgetVisible(it.value());
-      break;
+  QString firstKey;
+  for (const QString& key : m_rowOrder) {
+    const QString code = m_cellCodes.value(key);
+    if (!codes.contains(code)) continue;
+    if (firstKey.isEmpty()) firstKey = key;
+    auto it = m_cells.constFind(key);
+    if (it != m_cells.constEnd()) {
+      it.value()->setStyleSheet(QLatin1String(kCellStyleOn));
     }
   }
+  for (const QString& key : m_rowOrder) {
+    const QString code = m_cellCodes.value(key);
+    if (codes.contains(code)) continue;
+    auto it = m_cells.constFind(key);
+    if (it == m_cells.constEnd()) continue;
+    const bool active = m_activeCodes.contains(code);
+    it.value()->setStyleSheet(QLatin1String(
+        active ? kCellStyleActive : kCellStyleOff));
+  }
+  if (!firstKey.isEmpty()) {
+    scrollToRow(firstKey);
+    QTimer::singleShot(0, this, [this, firstKey]() { scrollToRow(firstKey); });
+  }
+}
+
+void NscRightPanel::selectCodeInModList(const QString& code)
+{
+  if (!m_modView || !m_modView->model()) return;
+  QStringList owners = m_codeMods.value(code);
+  if (owners.isEmpty() && code.size() >= 4) {
+    const QString base = code.left(4);
+    for (auto it = m_codeMods.constBegin(); it != m_codeMods.constEnd(); ++it) {
+      if (it.key().startsWith(base)) owners.append(it.value());
+    }
+  }
+  if (owners.isEmpty()) return;
+
+  auto* model = m_modView->model();
+  const QStringList cols = owners;
+  for (const QString& internal : cols) {
+    QStringList texts;
+    texts << internal;
+    if (m_organizer && m_organizer->modList()) {
+      texts << m_organizer->modList()->displayName(internal);
+    }
+    for (const QString& want : texts) {
+      for (int r = 0; r < model->rowCount(); ++r) {
+        const QModelIndex idx = model->index(r, 0);
+        const QString shown = model->data(idx, Qt::DisplayRole).toString();
+        if (shown.compare(want, Qt::CaseInsensitive) != 0) continue;
+        m_modView->scrollTo(idx, QAbstractItemView::PositionAtCenter);
+        if (m_modView->selectionModel()) {
+          m_modView->selectionModel()->setCurrentIndex(
+              idx, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        }
+        return;
+      }
+    }
+  }
+}
+
+bool NscRightPanel::eventFilter(QObject* obj, QEvent* event)
+{
+  if (event->type() == QEvent::MouseButtonPress) {
+    for (auto it = m_cells.constBegin(); it != m_cells.constEnd(); ++it) {
+      if (it.value() != obj) continue;
+      selectCodeInModList(m_cellCodes.value(it.key()));
+      return true;
+    }
+  }
+  return QWidget::eventFilter(obj, event);
 }
 
 void NscRightPanel::buildRoster()
@@ -251,65 +369,83 @@ void NscRightPanel::buildRoster()
     delete item;
   }
   m_cells.clear();
-  m_cellLabels.clear();
-  m_modCodes.clear();
+  m_cellCodes.clear();
+  m_rowOrder.clear();
+  m_codeMods.clear();
+  m_activeCodes.clear();
+  const QSet<QString> iconCodes =
+      property("nscIconCodes").value<QSet<QString>>();
 
   const QString mdir = modsDir();
   const QStringList enabled = enabledMods(modlistPath());
 
   // 收集启用模组对应的忍者代码 + 归属模组名。
-  QMap<QString, QStringList> codeMods;
-  QSet<QString> activeCodes;
   for (const QString& name : enabled) {
     const QString modDir = mdir + QLatin1Char('/') + name;
     if (!QFileInfo(modDir).isDir()) continue;
     const QSet<QString> codes = codesForMod(modDir);
+    m_activeCodes.unite(codes);
     for (const QString& code : codes) {
-      activeCodes.insert(code);
-      if (!codeMods[code].contains(name)) codeMods[code].append(name);
+      if (!m_codeMods[code].contains(name)) m_codeMods[code].append(name);
     }
   }
 
-  // 按 NSC 管理器编辑器表单（原版 characterSelectParam_vanilla.xfbin）顺序排。
-  QStringList ordered;
-  const QList<nsc::Roster::VanillaRow> rows =
-      nsc::Roster::vanillaRows(m_game);
+  // 完整编辑器表单顺序：每一行 = 一个 CSP_code 的某个时装序号。
+  struct RowSpec {
+    QString code;
+    QString key;
+    int page = -1;
+    int slot = -1;
+    int costume = 0;
+  };
+  QList<RowSpec> specs;
+  QSet<QString> seenCodes;
+  const QList<nsc::Roster::VanillaRow> rows = nsc::Roster::vanillaRows(m_game);
   for (const auto& row : rows) {
     const QString code = QString::fromLatin1(row.code).trimmed().toLower();
     if (!validCode(code)) continue;
-    if (!m_allCodes.contains(code) && !activeCodes.contains(code)) continue;
-    if (!ordered.contains(code)) ordered.append(code);
+    const QString key = QStringLiteral("%1#%2").arg(code).arg(row.costume);
+    specs.append(RowSpec{code, key, row.page, row.slot, row.costume});
+    seenCodes.insert(code);
   }
   // ADD 新角色不在原版表单里，按代码序追加在末尾。
   QStringList extras;
-  for (const QString& code : activeCodes) {
-    if (!ordered.contains(code)) extras.append(code);
+  for (const QString& code : m_activeCodes) {
+    if (!seenCodes.contains(code)) extras.append(code);
   }
   extras.sort();
-  ordered.append(extras);
+  for (const QString& code : extras) {
+    specs.append(RowSpec{code, code + QStringLiteral("#-1"), -1, -1, 0});
+  }
 
   int idx = 0;
-  for (const QString& code : ordered) {
+  for (const auto& spec : specs) {
+    const bool active = m_activeCodes.contains(spec.code);
     auto* cell = new QFrame();
     cell->setObjectName(QStringLiteral("nscCostumeCell"));
     cell->setFixedSize(kCellW, kCellH);
     cell->setStyleSheet(QLatin1String(
-        activeCodes.contains(code) ? kCellStyleActive : kCellStyleOff));
+        active ? kCellStyleActive : kCellStyleOff));
+    cell->setCursor(active ? Qt::PointingHandCursor : Qt::ArrowCursor);
+    cell->installEventFilter(this);
     auto* v = new QVBoxLayout(cell);
     v->setContentsMargins(2, 2, 2, 2);
-    v->setSpacing(1);
+    v->setSpacing(0);
 
     auto* img = new QLabel(cell);
     img->setFixedSize(kPixmapSide, kPixmapSide);
     img->setAlignment(Qt::AlignCenter);
-    const QPixmap pm(QStringLiteral(":/nsc/icons/") + code + QStringLiteral(".png"));
-    if (!pm.isNull()) {
-      img->setPixmap(pm.scaled(kPixmapSide, kPixmapSide, Qt::KeepAspectRatio,
-                               Qt::SmoothTransformation));
+    const QString iconPath = iconForCode(spec.code, iconCodes);
+    if (!iconPath.isEmpty()) {
+      const QPixmap pm(iconPath);
+      if (!pm.isNull()) {
+        img->setPixmap(pm.scaled(kPixmapSide, kPixmapSide, Qt::KeepAspectRatio,
+                                 Qt::SmoothTransformation));
+      }
     }
     v->addWidget(img, 0, Qt::AlignCenter);
 
-    auto* lbl = new QLabel(code, cell);
+    auto* lbl = new QLabel(spec.code, cell);
     lbl->setAlignment(Qt::AlignCenter);
     QFont cf = cjkFont(lbl->font());
     cf.setPointSizeF(7.0);
@@ -317,23 +453,45 @@ void NscRightPanel::buildRoster()
     lbl->setStyleSheet(QStringLiteral("color:#c8d6e5;"));
     v->addWidget(lbl, 0, Qt::AlignCenter);
 
-    QString tip = code;
-    if (codeMods.contains(code)) {
-      tip += QStringLiteral("\n") + codeMods.value(code).join(
+    if (spec.costume > 0) {
+      auto* tag = new QLabel(QStringLiteral("时装%1").arg(spec.costume), cell);
+      tag->setAlignment(Qt::AlignCenter);
+      QFont tf = cjkFont(tag->font());
+      tf.setPointSizeF(6.5);
+      tag->setFont(tf);
+      tag->setStyleSheet(QStringLiteral("color:#7f8fa0;"));
+      v->addWidget(tag, 0, Qt::AlignCenter);
+    }
+
+    QString tip = spec.code;
+    if (spec.page >= 0) {
+      tip += QStringLiteral(" · 第%1页 格%2 时装%3")
+                 .arg(spec.page + 1)
+                 .arg(spec.slot)
+                 .arg(spec.costume);
+    }
+    if (m_codeMods.contains(spec.code)) {
+      tip += QStringLiteral("\n") + m_codeMods.value(spec.code).join(
                                         QStringLiteral("、"));
     }
     cell->setToolTip(tip);
 
     m_grid->addWidget(cell, idx / kColumns, idx % kColumns);
-    m_cells.insert(code, cell);
-    if (activeCodes.contains(code)) m_cellLabels.insert(code, lbl);
+    m_cells.insert(spec.key, cell);
+    m_cellCodes.insert(spec.key, spec.code);
+    m_rowOrder.append(spec.key);
     ++idx;
   }
 
   if (m_summary) {
-    m_summary->setText(QStringLiteral("已启用 %1 个 · 时装 %2 项")
+    int modRows = 0;
+    for (const QString& code : m_cellCodes) {
+      if (m_activeCodes.contains(code)) ++modRows;
+    }
+    m_summary->setText(QStringLiteral("已启用 %1 个 · 时装 %2 项 · 模组 %3 项")
                            .arg(enabled.size())
-                           .arg(activeCodes.size()));
+                           .arg(specs.size())
+                           .arg(modRows));
   }
 }
 
