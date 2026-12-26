@@ -232,7 +232,7 @@ void NscRightPanel::highlight(const QSet<QString>& codes)
 {
   for (auto it = m_cells.constBegin(); it != m_cells.constEnd(); ++it) {
     const bool active = m_cellLabels.contains(it.key());
-    it.value()->setStyleSheet(QStringLiteral(
+    it.value()->setStyleSheet(QLatin1String(
         codes.contains(it.key()) ? kCellStyleOn
                                  : (active ? kCellStyleActive : kCellStyleOff)));
   }
@@ -293,7 +293,7 @@ void NscRightPanel::buildRoster()
     auto* cell = new QFrame();
     cell->setObjectName(QStringLiteral("nscCostumeCell"));
     cell->setFixedSize(kCellW, kCellH);
-    cell->setStyleSheet(QStringLiteral(
+    cell->setStyleSheet(QLatin1String(
         activeCodes.contains(code) ? kCellStyleActive : kCellStyleOff));
     auto* v = new QVBoxLayout(cell);
     v->setContentsMargins(2, 2, 2, 2);
