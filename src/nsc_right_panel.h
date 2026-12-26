@@ -8,8 +8,8 @@
 
 class QAbstractItemView;
 class QGridLayout;
-class QLayout;
 class QLabel;
+class QLayout;
 class QScrollArea;
 class QVBoxLayout;
 
@@ -18,12 +18,10 @@ class IOrganizer;
 }
 
 /// 替换 MO2 右侧「内容」页的 NSC 忍者/时装面板（仅 NSC / NS4 实例启用）。
-/// 左半：仅列出启用的 ADD 忍者（添加忍者，来自 kind=add 模组），
-///       头像用编辑器同款资产，头像下方是忍者代码；
-/// 右半：原版忍者的全部时装（按 NSC 管理器编辑器表单顺序），
-///       以及启用模组的替换 / 新增时装，标出「原版 / 模组」。
-/// 左侧 MO2 模组选中 → 对应头像 / 时装滚动定位并高亮；
-/// 点击头像或时装 → 左侧 MO2 模组列表滚动定位到对应模组。
+/// 左半：NSC 管理器编辑器表单顺序的原版忍者头像（头像下方是忍者代码），
+///       下方单独提示已启用的 ADD 忍者头像；
+/// 右半：选中忍者对应的全部时装（原版时装 + 启用模组的替换/新增时装）。
+/// 单选/多选不滚动；双击才滚动到对应位置（左右双向）。
 class NscRightPanel : public QWidget
 {
   Q_OBJECT
@@ -35,7 +33,10 @@ public:
 
 public slots:
   void refresh();
+  /// 左侧 MO2 模组单选/多选：只高亮，不滚动。
   void selectMod(const QString& modName);
+  /// 左侧 MO2 模组双击：滚动到对应忍者头像与时装。
+  void scrollToMod(const QString& modName);
 
 private slots:
   void tick();
@@ -48,11 +49,13 @@ private:
   QString modlistPath() const;
   QStringList enabledMods(const QString& path) const;
   void buildRoster();
+  void buildCostumes();
   QWidget* costumeRow(const QString& code, const QString& title,
                       int page, int slot, const QSet<QString>& iconCodes);
   void highlight(const QSet<QString>& codes);
   void scrollToWidget(QScrollArea* area, QWidget* w, QLayout* layout);
-  void selectCodeInModList(const QString& code);
+  void scrollToCodes(const QSet<QString>& codes);
+  void selectCodeInModList(const QString& code, bool scroll);
   QStringList ownersForCode(const QString& code) const;
   QSet<QString> codesForMod(const QString& modDir);
   static QString modKind(const QString& modDir);
@@ -74,6 +77,7 @@ private:
   QMap<QString, QStringList> m_codeMods;
   QSet<QString> m_allCodes;
   QSet<QString> m_activeCodes;
+  QString m_selectedCode;
   QString m_currentMod;
   bool m_suppressSelectMod = false;
   QString m_lastStamp;

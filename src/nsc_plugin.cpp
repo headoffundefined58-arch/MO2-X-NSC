@@ -444,6 +444,13 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
     };
     connect(modView->selectionModel(), &QItemSelectionModel::currentChanged,
             panel, applySelection);
+    connect(modView, &QAbstractItemView::doubleClicked, panel,
+            [this, panel](const QModelIndex& idx) {
+              if (!idx.isValid()) return;
+              const QString text =
+                  idx.model()->data(idx.siblingAtColumn(0), Qt::DisplayRole).toString();
+              panel->scrollToMod(resolveModName(m_Organizer, text));
+            });
     applySelection(modView->selectionModel()->currentIndex());
     logLine(QStringLiteral("ui: Contents tab overlaid, mod list hooked: ") +
             modView->objectName());
