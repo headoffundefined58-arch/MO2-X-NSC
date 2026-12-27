@@ -415,8 +415,29 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
     }
   }
   if (!tabs) {
-    logLine(QStringLiteral("ui: Contents tab not found"));
-    return;
+    // 某些新建实例只有 MO2 自带的「数据/存档/下载」三页，没有「内容」页；
+    // 在右侧标签栏补一个同名的「内容」页，保证插件功能在所有 NSC/NS4 实例一致。
+    for (QTabWidget* tw : window->findChildren<QTabWidget*>()) {
+      QStringList labels;
+      for (int i = 0; i < tw->count(); ++i) labels << tw->tabText(i).trimmed();
+      const bool hasData = labels.contains(QStringLiteral("数据")) ||
+                           labels.contains(QStringLiteral("Data"),
+                                           Qt::CaseInsensitive);
+      const bool hasSaves = labels.contains(QStringLiteral("存档")) ||
+                            labels.contains(QStringLiteral("Saves"),
+                                            Qt::CaseInsensitive);
+      if (hasData && hasSaves) {
+        tabs = tw;
+        break;
+      }
+    }
+    if (!tabs) {
+      logLine(QStringLiteral("ui: right QTabWidget not found"));
+      return;
+    }
+    contentsIdx = tabs->insertTab(0, new QWidget(tabs), QStringLiteral("内容"));
+    tabs->setCurrentIndex(contentsIdx);
+    logLine(QStringLiteral("ui: created Contents tab in new instance"));
   }
 
   // 直接在「内容」页原控件上覆盖面板：MO2 会在选模组时重新 raise
