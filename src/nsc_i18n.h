@@ -5,10 +5,9 @@
 #include <QFileInfo>
 #include <QSettings>
 #include <QString>
-#include <QTranslator>
 
-// 与 MO2 管理器界面语言严格同步：先看已加载的 QTranslator（最权威），
-// 再看 MO2 自身可翻译字符串，最后回退到最近活动的实例 ini。
+// 与 MO2 管理器界面语言同步：先看 MO2 已加载翻译后的字符串是否含中文，
+// 再回退到最近活动的实例 ini（MO2 启动时会更新该 ini 的 mtime）。
 inline bool nscUiChinese()
 {
   auto hasCjk = [](const QString& s) {
@@ -17,18 +16,12 @@ inline bool nscUiChinese()
     }
     return false;
   };
-  const auto translators = QCoreApplication::translators();
-  for (const QTranslator* t : translators) {
-    if (hasCjk(t->translate("MainWindow", "Settings")) ||
-        hasCjk(t->translate("MainWindow", "Data")) ||
-        hasCjk(t->translate("MainWindow", "Saves"))) {
+  for (const char* ctx : {"MainWindow", "SettingsDialog", "ModListView"}) {
+    if (hasCjk(QCoreApplication::translate(ctx, "Settings")) ||
+        hasCjk(QCoreApplication::translate(ctx, "Data")) ||
+        hasCjk(QCoreApplication::translate(ctx, "Saves"))) {
       return true;
     }
-  }
-
-  // MO2 的中文 .qm 会翻译 Settings 等常见词（不必限定 context）。
-  if (hasCjk(QCoreApplication::translate("MainWindow", "Settings"))) {
-    return true;
   }
 
   const QString root = qEnvironmentVariable("LOCALAPPDATA") +
@@ -36,8 +29,10 @@ inline bool nscUiChinese()
   QDir dir(root);
   QString newestIni;
   qint64 newest = -1;
-  for (const QFileInfo& sub : dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-    const QFileInfo ini(sub.absoluteFilePath() + QStringLiteral("/ModOrganizer.ini"));
+  for (const QFileInfo& sub :
+       dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+    const QFileInfo ini(sub.absoluteFilePath() +
+                        QStringLiteral("/ModOrganizer.ini"));
     if (!ini.isFile()) continue;
     const qint64 t = ini.lastModified().toMSecsSinceEpoch();
     if (t > newest) {
