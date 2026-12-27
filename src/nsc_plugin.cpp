@@ -439,33 +439,34 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
     logLine(QStringLiteral("ui: visible right QTabWidget not ready"));
     return;
   }
-  // MO2 会在刷新时重建「内容」页宿主，但不删除标签本身；直接复用现有「内容」页，
-  // 只在完全没有该页的新实例里补一个，避免与 MO2 相互删页导致反复重建。
+  // 自建独立「内容」页，绝不改动 MO2 自己的标签页/子控件：
+  // MO2 在部分实例会周期性重建自己的 ModInfo 页，覆盖它会导致回退与卡顿。
+  QWidget* host = nullptr;
   for (int i = 0; i < tabs->count(); ++i) {
-    const QString label = tabs->tabText(i).trimmed();
-    if (label == QStringLiteral("内容") ||
-        label.compare(QStringLiteral("Contents"), Qt::CaseInsensitive) == 0) {
+    if (tabs->widget(i) &&
+        tabs->widget(i)->objectName() == QStringLiteral("nscContentsHost")) {
+      host = tabs->widget(i);
       contentsIdx = i;
       break;
     }
   }
-  if (contentsIdx < 0) {
-    contentsIdx = tabs->insertTab(0, new QWidget(tabs), QStringLiteral("内容"));
-    logLine(QStringLiteral("ui: created Contents tab ptr=%1")
+  if (!host) {
+    host = new QWidget(tabs);
+    host->setObjectName(QStringLiteral("nscContentsHost"));
+    contentsIdx = tabs->insertTab(0, host, QStringLiteral("内容"));
+    logLine(QStringLiteral("ui: created own Contents tab ptr=%1")
                 .arg(reinterpret_cast<quintptr>(tabs)));
   }
-  if (!m_contentsHost) tabs->setCurrentIndex(contentsIdx);
-
-  // 直接在「内容」页原控件上覆盖面板：MO2 会在选模组时重新 raise
-  // 自己的 ModInfo 控件，removeTab/insertTab 会被它盖住；覆盖 + 定期 raise 最稳。
-  QWidget* host = tabs->widget(contentsIdx);
-  if (!host) {
-    logLine(QStringLiteral("ui: Contents widget is null"));
-    return;
+  // 隐藏 MO2 自带的同名「内容」页（不删除、不触碰其内部控件）。
+  for (int i = 0; i < tabs->count(); ++i) {
+    if (i == contentsIdx) continue;
+    const QString label = tabs->tabText(i).trimmed();
+    if (label == QStringLiteral("内容") ||
+        label.compare(QStringLiteral("Contents"), Qt::CaseInsensitive) == 0) {
+      tabs->setTabVisible(i, false);
+    }
   }
-  for (QObject* child : host->children()) {
-    if (auto* w = qobject_cast<QWidget*>(child)) w->hide();
-  }
+  tabs->setCurrentIndex(contentsIdx);
 
   // 挂钩 MO2 左侧模组列表选中变化，驱动对应忍者时装头像高亮与滚动。
   QAbstractItemView* modView = nullptr;
@@ -512,35 +513,9 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
 void NscInstaller::syncContentsOverlay()
 {
   if (!m_contentsHost || !m_contentsPanel) return;
-  // MO2 刷新时会重建「内容」页宿主；宿主被替换时重新覆盖新宿主。
-  QTabWidget* owner = qobject_cast<QTabWidget*>(m_contentsHost->parentWidget());
-  bool stale = !owner || owner->indexOf(m_contentsHost) < 0;
-  if (!stale) {
-    for (int i = 0; i < owner->count(); ++i) {
-      const QString label = owner->tabText(i).trimmed();
-      if (label == QStringLiteral("内容") ||
-          label.compare(QStringLiteral("Contents"), Qt::CaseInsensitive) == 0) {
-        if (owner->widget(i) != m_contentsHost) stale = true;
-        break;
-      }
-    }
-  }
-  if (stale) {
-    logLine(QStringLiteral("ui: Contents host rebuilt, re-attaching"));
-    m_contentsPanel->deleteLater();
-    m_contentsPanel = nullptr;
-    m_contentsHost = nullptr;
-    attachRightGallery(m_mainWindow);
-    return;
-  }
   const QRect hostRect = m_contentsHost->rect();
   if (m_contentsPanel->geometry() != hostRect) {
     m_contentsPanel->setGeometry(hostRect);
-  }
-  for (QObject* child : m_contentsHost->children()) {
-    if (auto* w = qobject_cast<QWidget*>(child); w && w != m_contentsPanel) {
-      if (w->isVisible()) w->hide();
-    }
   }
   if (!m_contentsPanel->isVisible()) m_contentsPanel->show();
   m_contentsPanel->raise();
