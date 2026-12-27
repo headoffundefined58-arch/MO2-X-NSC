@@ -381,6 +381,9 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
   }
   if (!window) return;
   m_mainWindow = window;
+  if (isSupportedGame()) {
+    installNscConflictWhitelist(window, m_Organizer);
+  }
   if (m_contentsPanel || !isSupportedGame()) return;
 
   // 替换右侧「内容」标签页，不新增停靠栏，也不加「画廊」标题。
@@ -438,8 +441,6 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
   m_contentsPanel = panel;
   host->installEventFilter(this);
 
-  installNscConflictDelegate(modView);
-
   if (modView && modView->selectionModel()) {
     auto applySelection = [this, panel](const QModelIndex& idx) {
       if (!idx.isValid()) return;
@@ -496,16 +497,7 @@ void NscInstaller::ensureDescriptorsNow()
   } else {
     syncContentsOverlay();
   }
-  if (m_mainWindow) {
-    for (QAbstractItemView* v : m_mainWindow->findChildren<QAbstractItemView*>()) {
-      if (qobject_cast<QHeaderView*>(v)) continue;
-      if (v->objectName().contains(QStringLiteral("modList"),
-                                   Qt::CaseInsensitive)) {
-        installNscConflictDelegate(v);
-        break;
-      }
-    }
-  }
+  refreshNscConflictWhitelist(m_mainWindow, m_Organizer);
   const int created =
       nsc::ensureNscModJsonAll(m_Organizer->basePath() + QStringLiteral("/mods"));
   if (created > 0) {

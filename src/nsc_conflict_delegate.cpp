@@ -1,96 +1,172 @@
 #include "nsc_conflict_delegate.h"
 
+#include "imoinfo.h"
+#include "imodinterface.h"
+#include "imodlist.h"
+
 #include <QAbstractItemView>
-#include <QColor>
+#include <QDir>
+#include <QDirIterator>
+#include <QHash>
 #include <QHeaderView>
-#include <QImage>
-#include <QPainter>
-#include <QPixmap>
+#include <QMainWindow>
+#include <QSet>
 #include <QTreeView>
 
 namespace {
 
-// MO2 列顺序：0=模组名称, 1=冲突, 2=优先级...
 constexpr int kConflictColumn = 1;
+constexpr char kWhitelistFile[] = "nsc_mod.json";
 
-// NSC/NS4 实例：只移除「相同文件冲突」图标上的覆盖/被覆盖角标
-// （绿色 + / 红色 -），完整保留 MO2 原版冲突闪电/箭头与松散标识的像素质量。
-bool isOverwriteMarkPixel(int r, int g, int b)
+// MO2 自己从 VFS 冲突检测中排除的根文件（src/directoryrefresher.cpp::cleanStructure）。
+bool isMo2IgnoredPath(const QString& rel)
 {
-  // 绿色 + 覆盖角标：绿色明显高于红蓝。
-  if (g > r + 8 && g > b + 8) {
+  const QString lower = rel.toLower();
+  if (lower == kWhitelistFile || lower == QStringLiteral("meta.ini") ||
+      lower == QStringLiteral("readme.txt")) {
     return true;
   }
-  // 红色 - 被覆盖角标：暗红，红明显高于绿蓝。
-  if (r > 90 && g < 100 && b < 110 && r > g + 35) {
-    return true;
+  const int slash = lower.indexOf('/');
+  const QString top = slash < 0 ? lower : lower.left(slash);
+  if (top == QStringLiteral("fomod")) return true;
+  // .mohidden 文件/目录：MO2 冲突检测同样跳过。
+  const auto parts = lower.split('/');
+  for (const QString& part : parts) {
+    if (part.endsWith(QStringLiteral(".mohidden"))) return true;
   }
   return false;
 }
 
+QStringList activeMods(MOBase::IOrganizer* organizer)
+{
+  if (!organizer || !organizer->modList()) return QStringList();
+  MOBase::IModList* list = organizer->modList();
+  QStringList out;
+  for (const QString& name : list->allModsByProfilePriority()) {
+    if (list->state(name) & MOBase::IModList::STATE_ACTIVE) {
+      out.append(name);
+    }
+  }
+  return out;
+}
+
+QStringList modRelativeFiles(const QString& modDir)
+{
+  QStringList files;
+  QDirIterator it(modDir, QDir::Files | QDir::Hidden | QDir::NoSymLinks,
+                  QDirIterator::Subdirectories);
+  while (it.hasNext()) {
+    const QString rel =
+        QDir(modDir).relativeFilePath(it.next()).replace('\\', '/').toLower();
+    if (!isMo2IgnoredPath(rel)) files.append(rel);
+  }
+  return files;
+}
+
 }  // namespace
 
-NscConflictDelegate::NscConflictDelegate(QStyledItemDelegate* base,
-                                         QObject* parent)
-    : QStyledItemDelegate(parent), m_base(base)
+NscConflictWhitelistDelegate::NscConflictWhitelistDelegate(
+    QStyledItemDelegate* base, MOBase::IOrganizer* organizer, QObject* parent)
+    : QStyledItemDelegate(parent), m_base(base), m_organizer(organizer)
 {}
 
-void NscConflictDelegate::stripOverwriteMarks(QImage& image)
+void NscConflictWhitelistDelegate::invalidateCache()
 {
-  for (int y = 0; y < image.height(); ++y) {
-    for (int x = 0; x < image.width(); ++x) {
-      const QColor c = image.pixelColor(x, y);
-      if (c.alpha() == 0) continue;
-      if (isOverwriteMarkPixel(c.red(), c.green(), c.blue())) {
-        image.setPixelColor(x, y, QColor(0, 0, 0, 0));
+  m_cacheDirty = true;
+}
+
+QString NscConflictWhitelistDelegate::resolveInternalName(
+    const QModelIndex& index) const
+{
+  if (!index.isValid() || !m_organizer || !m_organizer->modList()) return QString();
+  const QString shown =
+      index.model()->data(index.siblingAtColumn(0), Qt::DisplayRole).toString();
+  if (shown.isEmpty()) return QString();
+  MOBase::IModList* list = m_organizer->modList();
+  if (auto* mod = list->getMod(shown)) return mod->name();
+  for (const QString& internal : activeMods(m_organizer)) {
+    if (internal.compare(shown, Qt::CaseInsensitive) == 0 ||
+        list->displayName(internal).compare(shown, Qt::CaseInsensitive) == 0) {
+      return internal;
+    }
+  }
+  return QString();
+}
+
+void NscConflictWhitelistDelegate::rebuildCache() const
+{
+  m_suppressed.clear();
+  m_cacheDirty = false;
+  if (!m_organizer) return;
+
+  const QString modsDir = m_organizer->basePath() + QStringLiteral("/mods");
+  const QStringList mods = activeMods(m_organizer);
+  QHash<QString, QSet<QString>> modFiles;
+  QHash<QString, int> pathOwners;
+
+  for (const QString& name : mods) {
+    const QStringList files = modRelativeFiles(modsDir + QStringLiteral("/") + name);
+    QSet<QString> set(files.begin(), files.end());
+    modFiles.insert(name, set);
+    for (const QString& f : set) {
+      ++pathOwners[f];
+    }
+  }
+
+  for (const QString& name : mods) {
+    bool realConflict = false;
+    for (const QString& f : modFiles.value(name)) {
+      if (pathOwners.value(f, 0) > 1) {
+        realConflict = true;
+        break;
       }
     }
+    if (!realConflict) m_suppressed.insert(name);
   }
 }
 
-void NscConflictDelegate::paint(QPainter* painter,
-                                const QStyleOptionViewItem& option,
-                                const QModelIndex& index) const
+void NscConflictWhitelistDelegate::paint(QPainter* painter,
+                                         const QStyleOptionViewItem& option,
+                                         const QModelIndex& index) const
 {
-  if (!m_base || option.rect.width() <= 0 || option.rect.height() <= 0) {
+  if (!m_base) {
     QStyledItemDelegate::paint(painter, option, index);
     return;
   }
+  if (m_cacheDirty) rebuildCache();
 
-  QPixmap pm(option.rect.size());
-  pm.fill(Qt::transparent);
-  {
-    QStyleOptionViewItem opt(option);
-    opt.rect.moveTo(0, 0);
-    QPainter p(&pm);
-    m_base->paint(&p, opt, index);
+  const QString modName = resolveInternalName(index);
+  if (!modName.isEmpty() && m_suppressed.contains(modName)) {
+    // 用无效 index 让 MO2 原生委托只画背景，不画任何冲突图标。
+    m_base->paint(painter, option, QModelIndex());
+    return;
   }
-
-  QImage img = pm.toImage();
-  if (img.format() != QImage::Format_ARGB32) {
-    img = img.convertToFormat(QImage::Format_ARGB32);
-  }
-  stripOverwriteMarks(img);
-  painter->drawPixmap(option.rect.topLeft(), QPixmap::fromImage(img));
+  m_base->paint(painter, option, index);
 }
 
-QSize NscConflictDelegate::sizeHint(const QStyleOptionViewItem& option,
-                                    const QModelIndex& index) const
+QSize NscConflictWhitelistDelegate::sizeHint(const QStyleOptionViewItem& option,
+                                             const QModelIndex& index) const
 {
   if (m_base) return m_base->sizeHint(option, index);
   return QStyledItemDelegate::sizeHint(option, index);
 }
 
-void installNscConflictDelegate(QAbstractItemView* modView)
+void installNscConflictWhitelist(QMainWindow* window,
+                                 MOBase::IOrganizer* organizer)
 {
-  if (!modView) return;
-  QAbstractItemView* view = modView;
-  if (qobject_cast<NscConflictDelegate*>(
-          view->itemDelegateForColumn(kConflictColumn))) {
-    return;
+  if (!window || !organizer) return;
+  QAbstractItemView* modView = nullptr;
+  for (QAbstractItemView* v : window->findChildren<QAbstractItemView*>()) {
+    if (qobject_cast<QHeaderView*>(v)) continue;
+    if (v->objectName().contains(QStringLiteral("modList"),
+                                 Qt::CaseInsensitive)) {
+      modView = v;
+      break;
+    }
   }
-  // 确认该列确实是「冲突」列，避免在非 NSC 布局或列序变化时误改。
-  auto* tree = qobject_cast<QTreeView*>(view);
+  if (!modView) return;
+
+  auto* tree = qobject_cast<QTreeView*>(modView);
   if (tree) {
     if (auto* header = tree->header()) {
       if (header->count() > kConflictColumn) {
@@ -108,10 +184,36 @@ void installNscConflictDelegate(QAbstractItemView* modView)
       }
     }
   }
+
+  if (qobject_cast<NscConflictWhitelistDelegate*>(
+          modView->itemDelegateForColumn(kConflictColumn))) {
+    return;
+  }
   auto* base = qobject_cast<QStyledItemDelegate*>(
-      view->itemDelegateForColumn(kConflictColumn));
+      modView->itemDelegateForColumn(kConflictColumn));
   if (!base) return;
-  view->setItemDelegateForColumn(
-      kConflictColumn, new NscConflictDelegate(base, view));
-  view->viewport()->update();
+  modView->setItemDelegateForColumn(
+      kConflictColumn,
+      new NscConflictWhitelistDelegate(base, organizer, modView));
+  modView->viewport()->update();
+}
+
+void refreshNscConflictWhitelist(QMainWindow* window,
+                                 MOBase::IOrganizer* organizer)
+{
+  if (!window || !organizer) return;
+  installNscConflictWhitelist(window, organizer);
+  for (QAbstractItemView* v : window->findChildren<QAbstractItemView*>()) {
+    if (qobject_cast<QHeaderView*>(v)) continue;
+    if (!v->objectName().contains(QStringLiteral("modList"),
+                                  Qt::CaseInsensitive)) {
+      continue;
+    }
+    if (auto* delegate = qobject_cast<NscConflictWhitelistDelegate*>(
+            v->itemDelegateForColumn(kConflictColumn))) {
+      delegate->invalidateCache();
+      v->viewport()->update();
+    }
+    break;
+  }
 }
