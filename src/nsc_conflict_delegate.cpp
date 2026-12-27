@@ -29,7 +29,6 @@ bool isMo2IgnoredPath(const QString& rel)
   const int slash = lower.indexOf('/');
   const QString top = slash < 0 ? lower : lower.left(slash);
   if (top == QStringLiteral("fomod")) return true;
-  // .mohidden 文件/目录：MO2 冲突检测同样跳过。
   const auto parts = lower.split('/');
   for (const QString& part : parts) {
     if (part.endsWith(QStringLiteral(".mohidden"))) return true;
@@ -70,41 +69,21 @@ NscConflictWhitelistDelegate::NscConflictWhitelistDelegate(
     : QStyledItemDelegate(parent), m_base(base), m_organizer(organizer)
 {}
 
-void NscConflictWhitelistDelegate::invalidateCache()
-{
-  m_cacheDirty = true;
-}
-
-QString NscConflictWhitelistDelegate::resolveInternalName(
-    const QModelIndex& index) const
-{
-  if (!index.isValid() || !m_organizer || !m_organizer->modList()) return QString();
-  const QString shown =
-      index.model()->data(index.siblingAtColumn(0), Qt::DisplayRole).toString();
-  if (shown.isEmpty()) return QString();
-  MOBase::IModList* list = m_organizer->modList();
-  if (auto* mod = list->getMod(shown)) return mod->name();
-  for (const QString& internal : activeMods(m_organizer)) {
-    if (internal.compare(shown, Qt::CaseInsensitive) == 0 ||
-        list->displayName(internal).compare(shown, Qt::CaseInsensitive) == 0) {
-      return internal;
-    }
-  }
-  return QString();
-}
-
-void NscConflictWhitelistDelegate::rebuildCache() const
+void NscConflictWhitelistDelegate::recompute()
 {
   m_suppressed.clear();
-  m_cacheDirty = false;
-  if (!m_organizer) return;
+  m_displayToInternal.clear();
+  if (!m_organizer || !m_organizer->modList()) return;
 
+  MOBase::IModList* list = m_organizer->modList();
   const QString modsDir = m_organizer->basePath() + QStringLiteral("/mods");
   const QStringList mods = activeMods(m_organizer);
   QHash<QString, QSet<QString>> modFiles;
   QHash<QString, int> pathOwners;
 
   for (const QString& name : mods) {
+    m_displayToInternal.insert(list->displayName(name), name);
+    m_displayToInternal.insert(name, name);
     const QStringList files = modRelativeFiles(modsDir + QStringLiteral("/") + name);
     QSet<QString> set(files.begin(), files.end());
     modFiles.insert(name, set);
@@ -133,13 +112,16 @@ void NscConflictWhitelistDelegate::paint(QPainter* painter,
     QStyledItemDelegate::paint(painter, option, index);
     return;
   }
-  if (m_cacheDirty) rebuildCache();
-
-  const QString modName = resolveInternalName(index);
-  if (!modName.isEmpty() && m_suppressed.contains(modName)) {
-    // 用无效 index 让 MO2 原生委托只画背景，不画任何冲突图标。
-    m_base->paint(painter, option, QModelIndex());
-    return;
+  // paint() 内严禁调用 MO2 API 或扫描磁盘：重入会破坏 MO2 的模组模型。
+  if (index.isValid() && m_displayToInternal.size() > 0) {
+    const QString shown =
+        index.model()->data(index.siblingAtColumn(0), Qt::DisplayRole).toString();
+    const QString internal = m_displayToInternal.value(shown);
+    if (!internal.isEmpty() && m_suppressed.contains(internal)) {
+      // 无效 index 让 MO2 原生委托只画背景，不画任何冲突图标。
+      m_base->paint(painter, option, QModelIndex());
+      return;
+    }
   }
   m_base->paint(painter, option, index);
 }
@@ -185,16 +167,17 @@ void installNscConflictWhitelist(QMainWindow* window,
     }
   }
 
-  if (qobject_cast<NscConflictWhitelistDelegate*>(
+  if (auto* existing = qobject_cast<NscConflictWhitelistDelegate*>(
           modView->itemDelegateForColumn(kConflictColumn))) {
     return;
   }
   auto* base = qobject_cast<QStyledItemDelegate*>(
       modView->itemDelegateForColumn(kConflictColumn));
   if (!base) return;
-  modView->setItemDelegateForColumn(
-      kConflictColumn,
-      new NscConflictWhitelistDelegate(base, organizer, modView));
+  auto* delegate =
+      new NscConflictWhitelistDelegate(base, organizer, modView);
+  delegate->recompute();
+  modView->setItemDelegateForColumn(kConflictColumn, delegate);
   modView->viewport()->update();
 }
 
@@ -211,7 +194,7 @@ void refreshNscConflictWhitelist(QMainWindow* window,
     }
     if (auto* delegate = qobject_cast<NscConflictWhitelistDelegate*>(
             v->itemDelegateForColumn(kConflictColumn))) {
-      delegate->invalidateCache();
+      delegate->recompute();
       v->viewport()->update();
     }
     break;

@@ -315,15 +315,22 @@ bool NscInstaller::init(MOBase::IOrganizer* organizer)
     attachRightGallery(window);
     ensureDescriptorsNow();
   });
+  const auto refreshAll = [this]() {
+    ensureDescriptorsNow();
+    // 避免在 MO2 信号派发栈内重入 IModList：下一轮事件循环再刷新缓存。
+    QTimer::singleShot(0, this, [this]() {
+      refreshNscConflictWhitelist(m_mainWindow, m_Organizer);
+    });
+  };
   if (auto* modList = m_Organizer->modList()) {
     modList->onModInstalled(
-        [this](MOBase::IModInterface*) { ensureDescriptorsNow(); });
+        [refreshAll](MOBase::IModInterface*) { refreshAll(); });
     modList->onModStateChanged(
-        [this](const std::map<QString, MOBase::IModList::ModStates>&) {
-          ensureDescriptorsNow();
+        [refreshAll](const std::map<QString, MOBase::IModList::ModStates>&) {
+          refreshAll();
         });
     modList->onModMoved(
-        [this](const QString&, int, int) { ensureDescriptorsNow(); });
+        [refreshAll](const QString&, int, int) { refreshAll(); });
   }
   m_descTimer = new QTimer(this);
   m_descTimer->setInterval(1500);
@@ -497,7 +504,7 @@ void NscInstaller::ensureDescriptorsNow()
   } else {
     syncContentsOverlay();
   }
-  refreshNscConflictWhitelist(m_mainWindow, m_Organizer);
+  installNscConflictWhitelist(m_mainWindow, m_Organizer);
   const int created =
       nsc::ensureNscModJsonAll(m_Organizer->basePath() + QStringLiteral("/mods"));
   if (created > 0) {

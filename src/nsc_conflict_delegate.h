@@ -1,6 +1,7 @@
 #ifndef NSC_CONFLICT_DELEGATE_H
 #define NSC_CONFLICT_DELEGATE_H
 
+#include <QHash>
 #include <QSet>
 #include <QStyledItemDelegate>
 
@@ -28,16 +29,14 @@ public:
   QSize sizeHint(const QStyleOptionViewItem& option,
                  const QModelIndex& index) const override;
 
-  void invalidateCache();
+  /// 在非绘制阶段（定时器 / 模组列表回调）预计算白名单；paint() 只读缓存。
+  void recompute();
 
 private:
-  void rebuildCache() const;
-  QString resolveInternalName(const QModelIndex& index) const;
-
   QStyledItemDelegate* m_base = nullptr;
   MOBase::IOrganizer* m_organizer = nullptr;
-  mutable bool m_cacheDirty = true;
-  mutable QSet<QString> m_suppressed;
+  QSet<QString> m_suppressed;
+  QHash<QString, QString> m_displayToInternal;
 };
 
 /// 为 NSC/NS4 实例安装白名单委托；幂等，仅作用于「冲突」列。
