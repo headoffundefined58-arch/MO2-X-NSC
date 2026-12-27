@@ -12,6 +12,7 @@
 
 #include "nsc_plugin.h"
 #include "nsc_conflict_delegate.h"
+#include "nsc_i18n.h"
 
 #include <map>
 #include <QAbstractItemModel>
@@ -453,7 +454,7 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
   if (!host) {
     host = new QWidget(tabs);
     host->setObjectName(QStringLiteral("nscContentsHost"));
-    contentsIdx = tabs->insertTab(0, host, QStringLiteral("内容"));
+    contentsIdx = tabs->insertTab(0, host, nscTabLabel());
     logLine(QStringLiteral("ui: created own Contents tab ptr=%1")
                 .arg(reinterpret_cast<quintptr>(tabs)));
   }
@@ -462,7 +463,8 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
     if (i == contentsIdx) continue;
     const QString label = tabs->tabText(i).trimmed();
     if (label == QStringLiteral("内容") ||
-        label.compare(QStringLiteral("Contents"), Qt::CaseInsensitive) == 0) {
+        label.compare(QStringLiteral("Contents"), Qt::CaseInsensitive) == 0 ||
+        label.compare(QStringLiteral("Content"), Qt::CaseInsensitive) == 0) {
       tabs->setTabVisible(i, false);
     }
   }
@@ -907,12 +909,16 @@ bool NscInstaller::confirmAndCompile()
       logLine(QStringLiteral("before-run: remembered choice=%1 (this session)")
                   .arg(proceed ? QStringLiteral("yes") : QStringLiteral("no")));
     } else {
-      NscConfirmBox box(QMessageBox::Question, QStringLiteral("NSC 模组启动确认"),
-                        QStringLiteral("已启用以下需要编译的 NSC 模组：\n  ")
+      NscConfirmBox box(QMessageBox::Question,
+                        nscTr("NSC 模组启动确认", "NSC Mod Launch Confirmation"),
+                        nscTr("已启用以下需要编译的 NSC 模组：\n  ",
+                              "The following enabled NSC mods require compilation:\n  ")
                             + addMods.join(QStringLiteral("\n  "))
-                            + QStringLiteral("\n\n是否继续（编译后进游戏）？"),
+                            + nscTr("\n\n是否继续（编译后进游戏）？",
+                                    "\n\nContinue (compile, then launch the game)?"),
                         QMessageBox::Yes | QMessageBox::No);
-      QCheckBox cb(QStringLiteral("记住该选项（仅本次 MO2 会话有效）"));
+      QCheckBox cb(nscTr("记住该选项（仅本次 MO2 会话有效）",
+                         "Remember this choice (current MO2 session only)"));
       box.setCheckBox(&cb);
       // 三种结果必须彻底分开：
       //   是(Yes)      -> 编译后进游戏
@@ -1063,14 +1069,14 @@ bool NscInstaller::runCompileBeforeRun()
     const QString gameRoot = gameRootPath();
     if (!QFileInfo::exists(exe)) {
       logLine(QStringLiteral("  step2.8 FAIL: compiler not found: ") + exe);
-      QMessageBox::critical(nullptr, QStringLiteral("NSC 编译失败"),
-          QStringLiteral("找不到编译工具：\n%1\n\n已阻止游戏启动。").arg(exe));
+      QMessageBox::critical(nullptr, nscTr("NSC 编译失败", "NSC Compilation Failed"),
+          nscTr("找不到编译工具：\n%1\n\n已阻止游戏启动。", "Compiler not found://n%1//n//nGame launch blocked.").arg(exe));
       return false;
     }
     if (gameRoot.isEmpty()) {
       logLine(QStringLiteral("  step2.8 FAIL: game root unresolved"));
-      QMessageBox::critical(nullptr, QStringLiteral("NSC 编译失败"),
-          QStringLiteral("无法解析游戏根目录，已阻止游戏启动。"));
+      QMessageBox::critical(nullptr, nscTr("NSC 编译失败", "NSC Compilation Failed"),
+          nscTr("无法解析游戏根目录，已阻止游戏启动。", "Could not resolve the game root; game launch blocked."));
       return false;
     }
 
@@ -1086,8 +1092,8 @@ bool NscInstaller::runCompileBeforeRun()
     proc.start();
     if (!proc.waitForStarted(10000)) {
       logLine(QStringLiteral("    compile FAIL: exe did not start: ") + proc.errorString());
-      QMessageBox::critical(nullptr, QStringLiteral("NSC 编译失败"),
-          QStringLiteral("编译工具无法启动：\n%1\n\n已阻止游戏启动。").arg(proc.errorString()));
+      QMessageBox::critical(nullptr, nscTr("NSC 编译失败", "NSC Compilation Failed"),
+          nscTr("编译工具无法启动：\n%1\n\n已阻止游戏启动。", "Could not start the compiler://n%1//n//nGame launch blocked.").arg(proc.errorString()));
       return false;
     }
     const bool finished = proc.waitForFinished(5 * 60 * 1000);
@@ -1102,16 +1108,16 @@ bool NscInstaller::runCompileBeforeRun()
       logLine(QStringLiteral("    compile FAIL: timeout (5min), killing exe"));
       proc.kill();
       proc.waitForFinished(2000);
-      QMessageBox::critical(nullptr, QStringLiteral("NSC 编译失败"),
-          QStringLiteral("编译超时（5 分钟），已阻止游戏启动。\n详情见 nsc_compiler.log。"));
+      QMessageBox::critical(nullptr, nscTr("NSC 编译失败", "NSC Compilation Failed"),
+          nscTr("编译超时（5 分钟），已阻止游戏启动。\n详情见 nsc_compiler.log。", "Compilation timed out (5 min); game launch blocked.\nSee nsc_compiler.log."));
       return false;
     }
     const int code = proc.exitCode();
     logLine(QStringLiteral("    compile exit code=%1").arg(code));
     if (code != 0) {
       logLine(QStringLiteral("    compile FAIL: exit code != 0"));
-      QMessageBox::critical(nullptr, QStringLiteral("NSC 编译失败"),
-          QStringLiteral("NSC 编译失败（退出码 %1）。\n已阻止游戏启动，避免用错误产物进入游戏。\n\n详情见 MO2 根目录 nsc_compiler.log。").arg(code));
+      QMessageBox::critical(nullptr, nscTr("NSC 编译失败", "NSC Compilation Failed"),
+          nscTr("NSC 编译失败（退出码 %1）。\n已阻止游戏启动，避免用错误产物进入游戏。\n\n详情见 MO2 根目录 nsc_compiler.log。", "NSC compilation failed (exit code %1).\nGame launch blocked to avoid broken output.\n\nSee nsc_compiler.log in the MO2 root.").arg(code));
       return false;
     }
     logLine(QStringLiteral("  step2.8 compile OK"));

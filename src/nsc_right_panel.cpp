@@ -1,4 +1,5 @@
 #include "nsc_right_panel.h"
+#include "nsc_i18n.h"
 
 #include <QAbstractItemModel>
 #include <QAbstractItemView>
@@ -488,11 +489,17 @@ void NscRightPanel::buildRoster()
   for (const QString& code : addList) addAvatar(code, idx++, true);
 
   if (m_summary) {
-    m_summary->setText(
-        QStringLiteral("已启用 %1 个 · 原版忍者 %2 位 · 启用 ADD 忍者 %3 位")
-            .arg(m_enabledNames.size())
-            .arg(baseCodes.size())
-            .arg(addList.size()));
+    const QString text =
+        nscUiChinese()
+            ? QStringLiteral("已启用 %1 个 · 原版忍者 %2 位 · 启用 ADD 忍者 %3 位")
+                  .arg(m_enabledNames.size())
+                  .arg(baseCodes.size())
+                  .arg(addList.size())
+            : QStringLiteral("%1 enabled · %2 vanilla ninjas · %3 ADD ninjas")
+                  .arg(m_enabledNames.size())
+                  .arg(baseCodes.size())
+                  .arg(addList.size());
+    m_summary->setText(text);
   }
 }
 
