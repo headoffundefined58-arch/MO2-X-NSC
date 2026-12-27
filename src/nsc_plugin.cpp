@@ -439,21 +439,22 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
     logLine(QStringLiteral("ui: visible right QTabWidget not ready"));
     return;
   }
-  // 不依赖 MO2 各实例/主题下「内容」页是否存在或会不会被 MO2 延迟移除：
-  // 始终在右侧可见标签栏自建并置顶「内容」页，再覆盖忍者列表。
-  for (int i = tabs->count() - 1; i >= 0; --i) {
+  // MO2 会在刷新时重建「内容」页宿主，但不删除标签本身；直接复用现有「内容」页，
+  // 只在完全没有该页的新实例里补一个，避免与 MO2 相互删页导致反复重建。
+  for (int i = 0; i < tabs->count(); ++i) {
     const QString label = tabs->tabText(i).trimmed();
     if (label == QStringLiteral("内容") ||
         label.compare(QStringLiteral("Contents"), Qt::CaseInsensitive) == 0) {
-      QWidget* old = tabs->widget(i);
-      tabs->removeTab(i);
-      if (old) old->deleteLater();
+      contentsIdx = i;
+      break;
     }
   }
-  contentsIdx = tabs->insertTab(0, new QWidget(tabs), QStringLiteral("内容"));
-  tabs->setCurrentIndex(contentsIdx);
-  logLine(QStringLiteral("ui: created Contents tab ptr=%1")
-              .arg(reinterpret_cast<quintptr>(tabs)));
+  if (contentsIdx < 0) {
+    contentsIdx = tabs->insertTab(0, new QWidget(tabs), QStringLiteral("内容"));
+    logLine(QStringLiteral("ui: created Contents tab ptr=%1")
+                .arg(reinterpret_cast<quintptr>(tabs)));
+  }
+  if (!m_contentsHost) tabs->setCurrentIndex(contentsIdx);
 
   // 直接在「内容」页原控件上覆盖面板：MO2 会在选模组时重新 raise
   // 自己的 ModInfo 控件，removeTab/insertTab 会被它盖住；覆盖 + 定期 raise 最稳。
@@ -511,10 +512,21 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
 void NscInstaller::syncContentsOverlay()
 {
   if (!m_contentsHost || !m_contentsPanel) return;
-  // MO2 在部分实例会重建右侧标签栏；宿主被摘掉时重新挂接，避免只认旧实例。
+  // MO2 刷新时会重建「内容」页宿主；宿主被替换时重新覆盖新宿主。
   QTabWidget* owner = qobject_cast<QTabWidget*>(m_contentsHost->parentWidget());
-  if (!owner || owner->indexOf(m_contentsHost) < 0) {
-    logLine(QStringLiteral("ui: Contents host detached, re-attaching"));
+  bool stale = !owner || owner->indexOf(m_contentsHost) < 0;
+  if (!stale) {
+    for (int i = 0; i < owner->count(); ++i) {
+      const QString label = owner->tabText(i).trimmed();
+      if (label == QStringLiteral("内容") ||
+          label.compare(QStringLiteral("Contents"), Qt::CaseInsensitive) == 0) {
+        if (owner->widget(i) != m_contentsHost) stale = true;
+        break;
+      }
+    }
+  }
+  if (stale) {
+    logLine(QStringLiteral("ui: Contents host rebuilt, re-attaching"));
     m_contentsPanel->deleteLater();
     m_contentsPanel = nullptr;
     m_contentsHost = nullptr;
