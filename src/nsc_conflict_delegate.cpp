@@ -1,12 +1,12 @@
 #include "nsc_conflict_delegate.h"
 
 #include "imoinfo.h"
-#include "imodinterface.h"
-#include "imodlist.h"
 
 #include <QAbstractItemView>
 #include <QDir>
 #include <QDirIterator>
+#include <QFile>
+#include <QFileInfo>
 #include <QHash>
 #include <QHeaderView>
 #include <QMainWindow>
@@ -36,15 +36,27 @@ bool isMo2IgnoredPath(const QString& rel)
   return false;
 }
 
-QStringList activeMods(MOBase::IOrganizer* organizer)
+// 只读磁盘上的 modlist.txt，避免插件在绘制/回调期重入 MO2 的 IModList API。
+QStringList activeMods(const QString& basePath)
 {
-  if (!organizer || !organizer->modList()) return QStringList();
-  MOBase::IModList* list = organizer->modList();
-  QStringList out;
-  for (const QString& name : list->allModsByProfilePriority()) {
-    if (list->state(name) & MOBase::IModList::STATE_ACTIVE) {
-      out.append(name);
+  const QDir profiles(basePath + QStringLiteral("/profiles"));
+  QString modlist;
+  qint64 newest = -1;
+  for (const QFileInfo& fi :
+       profiles.entryInfoList(QStringList{QStringLiteral("modlist.txt")},
+                              QDir::Files, QDir::Time)) {
+    if (fi.lastModified().toMSecsSinceEpoch() > newest) {
+      newest = fi.lastModified().toMSecsSinceEpoch();
+      modlist = fi.absoluteFilePath();
     }
+  }
+  if (modlist.isEmpty()) return QStringList();
+  QFile f(modlist);
+  if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return QStringList();
+  QStringList out;
+  while (!f.atEnd()) {
+    const QString line = QString::fromUtf8(f.readLine()).trimmed();
+    if (line.startsWith('+')) out.append(line.mid(1).trimmed());
   }
   return out;
 }
@@ -73,16 +85,15 @@ void NscConflictWhitelistDelegate::recompute()
 {
   m_suppressed.clear();
   m_displayToInternal.clear();
-  if (!m_organizer || !m_organizer->modList()) return;
+  if (!m_organizer) return;
 
-  MOBase::IModList* list = m_organizer->modList();
-  const QString modsDir = m_organizer->basePath() + QStringLiteral("/mods");
-  const QStringList mods = activeMods(m_organizer);
+  const QString basePath = m_organizer->basePath();
+  const QString modsDir = basePath + QStringLiteral("/mods");
+  const QStringList mods = activeMods(basePath);
   QHash<QString, QSet<QString>> modFiles;
   QHash<QString, int> pathOwners;
 
   for (const QString& name : mods) {
-    m_displayToInternal.insert(list->displayName(name), name);
     m_displayToInternal.insert(name, name);
     const QStringList files = modRelativeFiles(modsDir + QStringLiteral("/") + name);
     QSet<QString> set(files.begin(), files.end());
@@ -118,8 +129,8 @@ void NscConflictWhitelistDelegate::paint(QPainter* painter,
         index.model()->data(index.siblingAtColumn(0), Qt::DisplayRole).toString();
     const QString internal = m_displayToInternal.value(shown);
     if (!internal.isEmpty() && m_suppressed.contains(internal)) {
-      // 无效 index 让 MO2 原生委托只画背景，不画任何冲突图标。
-      m_base->paint(painter, option, QModelIndex());
+      // 直接画标准背景/文本，不调用 MO2 冲突图标委托，也不传无效 index。
+      QStyledItemDelegate::paint(painter, option, index);
       return;
     }
   }

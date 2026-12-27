@@ -504,7 +504,6 @@ void NscInstaller::ensureDescriptorsNow()
   } else {
     syncContentsOverlay();
   }
-  installNscConflictWhitelist(m_mainWindow, m_Organizer);
   const int created =
       nsc::ensureNscModJsonAll(m_Organizer->basePath() + QStringLiteral("/mods"));
   if (created > 0) {
