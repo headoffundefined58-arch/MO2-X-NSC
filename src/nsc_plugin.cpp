@@ -394,16 +394,19 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
   if (m_contentsPanel || !isSupportedGame()) return;
 
   // 替换右侧「内容」标签页，不新增停靠栏，也不加「画廊」标题。
+  // 必须挑「当前可见」的右侧标签栏：MO2 启动期还有隐藏的备用 QTabWidget，
+  // 误挂到隐藏 widget 上界面就完全看不到功能。
   QTabWidget* tabs = nullptr;
   int contentsIdx = -1;
   for (QTabWidget* tw : window->findChildren<QTabWidget*>()) {
     QStringList labels;
     for (int i = 0; i < tw->count(); ++i) labels << tw->tabText(i).trimmed();
     logLine(QStringLiteral("ui: QTabWidget ") + tw->objectName() +
-            QStringLiteral(" visible=%1 tabs=[%2]")
+            QStringLiteral(" ptr=%1 visible=%2 tabs=[%3]")
+                .arg(reinterpret_cast<quintptr>(tw))
                 .arg(tw->isVisible() ? 1 : 0)
                 .arg(labels.join(QStringLiteral(","))));
-    if (tabs) continue;
+    if (!tw->isVisible()) continue;
     for (int i = 0; i < tw->count(); ++i) {
       const QString label = labels.at(i);
       if (label == QStringLiteral("内容") ||
@@ -413,11 +416,13 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
         break;
       }
     }
+    if (tabs) break;
   }
   if (!tabs) {
-    // 某些新建实例只有 MO2 自带的「数据/存档/下载」三页，没有「内容」页；
-    // 在右侧标签栏补一个同名的「内容」页，保证插件功能在所有 NSC/NS4 实例一致。
+    // 新实例可能只有 MO2 自带的「数据/存档/下载」三页；在可见的右侧标签栏
+    // 补一个同名「内容」页，让所有管理 NSC/NS4 的实例功能一致。
     for (QTabWidget* tw : window->findChildren<QTabWidget*>()) {
+      if (!tw->isVisible()) continue;
       QStringList labels;
       for (int i = 0; i < tw->count(); ++i) labels << tw->tabText(i).trimmed();
       const bool hasData = labels.contains(QStringLiteral("数据")) ||
@@ -428,16 +433,18 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
                                             Qt::CaseInsensitive);
       if (hasData && hasSaves) {
         tabs = tw;
+        contentsIdx = tw->insertTab(0, new QWidget(tw), QStringLiteral("内容"));
+        tabs->setCurrentIndex(contentsIdx);
+        logLine(QStringLiteral("ui: created Contents tab ptr=%1")
+                    .arg(reinterpret_cast<quintptr>(tabs)));
         break;
       }
     }
-    if (!tabs) {
-      logLine(QStringLiteral("ui: right QTabWidget not found"));
-      return;
-    }
-    contentsIdx = tabs->insertTab(0, new QWidget(tabs), QStringLiteral("内容"));
-    tabs->setCurrentIndex(contentsIdx);
-    logLine(QStringLiteral("ui: created Contents tab in new instance"));
+  }
+  if (!tabs) {
+    // UI 刚初始化、标签栏尚未显示；等待定时器重试，绝不挂到隐藏 widget。
+    logLine(QStringLiteral("ui: visible right QTabWidget not ready"));
+    return;
   }
 
   // 直接在「内容」页原控件上覆盖面板：MO2 会在选模组时重新 raise
