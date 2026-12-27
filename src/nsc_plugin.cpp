@@ -398,15 +398,32 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
   // 误挂到隐藏 widget 上界面就完全看不到功能。
   QTabWidget* tabs = nullptr;
   int contentsIdx = -1;
+  const QRect winGeo = window->geometry();
+  const int winMidX = winGeo.x() + winGeo.width() / 2;
+  auto isRightSide = [&](QTabWidget* tw) {
+    const QPoint gp = tw->mapToGlobal(QPoint(0, 0));
+    return tw->isVisible() && tw->width() > 250 && tw->height() > 200 &&
+           (gp.x() + tw->width() / 2 > winMidX);
+  };
   for (QTabWidget* tw : window->findChildren<QTabWidget*>()) {
     QStringList labels;
     for (int i = 0; i < tw->count(); ++i) labels << tw->tabText(i).trimmed();
-    logLine(QStringLiteral("ui: QTabWidget ") + tw->objectName() +
-            QStringLiteral(" ptr=%1 visible=%2 tabs=[%3]")
-                .arg(reinterpret_cast<quintptr>(tw))
-                .arg(tw->isVisible() ? 1 : 0)
-                .arg(labels.join(QStringLiteral(","))));
-    if (!tw->isVisible()) continue;
+    const QPoint gp = tw->mapToGlobal(QPoint(0, 0));
+    QString info = QStringLiteral("ui: QTabWidget %1 ptr=%2 visible=%3 right=%4"
+                                  " pos=(%5,%6) size=%7x%8 parent=%9 tabs=[%10]")
+                       .arg(tw->objectName())
+                       .arg(reinterpret_cast<quintptr>(tw))
+                       .arg(tw->isVisible() ? 1 : 0)
+                       .arg(isRightSide(tw) ? 1 : 0)
+                       .arg(gp.x())
+                       .arg(gp.y())
+                       .arg(tw->width())
+                       .arg(tw->height())
+                       .arg(tw->parentWidget() ? tw->parentWidget()->objectName()
+                                               : QStringLiteral("<none>"))
+                       .arg(labels.join(QStringLiteral(",")));
+    logLine(info);
+    if (!isRightSide(tw)) continue;
     for (int i = 0; i < tw->count(); ++i) {
       const QString label = labels.at(i);
       if (label == QStringLiteral("内容") ||
@@ -419,10 +436,10 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
     if (tabs) break;
   }
   if (!tabs) {
-    // 新实例可能只有 MO2 自带的「数据/存档/下载」三页；在可见的右侧标签栏
+    // 新实例可能只有 MO2 自带的「数据/存档/下载」三页；在右侧可见标签栏
     // 补一个同名「内容」页，让所有管理 NSC/NS4 的实例功能一致。
     for (QTabWidget* tw : window->findChildren<QTabWidget*>()) {
-      if (!tw->isVisible()) continue;
+      if (!isRightSide(tw)) continue;
       QStringList labels;
       for (int i = 0; i < tw->count(); ++i) labels << tw->tabText(i).trimmed();
       const bool hasData = labels.contains(QStringLiteral("数据")) ||
@@ -442,7 +459,6 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
     }
   }
   if (!tabs) {
-    // UI 刚初始化、标签栏尚未显示；等待定时器重试，绝不挂到隐藏 widget。
     logLine(QStringLiteral("ui: visible right QTabWidget not ready"));
     return;
   }
