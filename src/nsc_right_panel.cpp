@@ -543,7 +543,13 @@ void NscRightPanel::refresh()
                     ? QString::number(fi.lastModified().toMSecsSinceEpoch())
                     : QStringLiteral("<missing>");
   const QString old = m_currentMod;
+  const int scrollPos = m_scroll && m_scroll->verticalScrollBar()
+                            ? m_scroll->verticalScrollBar()->value()
+                            : 0;
   buildRoster();
+  if (m_scroll && m_scroll->verticalScrollBar()) {
+    m_scroll->verticalScrollBar()->setValue(scrollPos);
+  }
   if (!old.isEmpty() &&
       QFileInfo(modsDir() + QLatin1Char('/') + old).isDir()) {
     m_currentMod.clear();

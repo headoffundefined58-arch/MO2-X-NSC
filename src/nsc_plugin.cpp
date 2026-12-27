@@ -533,14 +533,17 @@ void NscInstaller::syncContentsOverlay()
     attachRightGallery(m_mainWindow);
     return;
   }
-  m_contentsPanel->setGeometry(m_contentsHost->rect());
+  const QRect hostRect = m_contentsHost->rect();
+  if (m_contentsPanel->geometry() != hostRect) {
+    m_contentsPanel->setGeometry(hostRect);
+  }
   for (QObject* child : m_contentsHost->children()) {
     if (auto* w = qobject_cast<QWidget*>(child); w && w != m_contentsPanel) {
-      w->hide();
+      if (w->isVisible()) w->hide();
     }
   }
+  if (!m_contentsPanel->isVisible()) m_contentsPanel->show();
   m_contentsPanel->raise();
-  m_contentsPanel->show();
 }
 
 bool NscInstaller::eventFilter(QObject* obj, QEvent* event)
