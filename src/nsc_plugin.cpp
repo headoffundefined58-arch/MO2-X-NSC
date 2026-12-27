@@ -424,44 +424,36 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
                        .arg(labels.join(QStringLiteral(",")));
     logLine(info);
     if (!isRightSide(tw)) continue;
-    for (int i = 0; i < tw->count(); ++i) {
-      const QString label = labels.at(i);
-      if (label == QStringLiteral("内容") ||
-          label.compare(QStringLiteral("Contents"), Qt::CaseInsensitive) == 0) {
-        tabs = tw;
-        contentsIdx = i;
-        break;
-      }
-    }
-    if (tabs) break;
-  }
-  if (!tabs) {
-    // 新实例可能只有 MO2 自带的「数据/存档/下载」三页；在右侧可见标签栏
-    // 补一个同名「内容」页，让所有管理 NSC/NS4 的实例功能一致。
-    for (QTabWidget* tw : window->findChildren<QTabWidget*>()) {
-      if (!isRightSide(tw)) continue;
-      QStringList labels;
-      for (int i = 0; i < tw->count(); ++i) labels << tw->tabText(i).trimmed();
-      const bool hasData = labels.contains(QStringLiteral("数据")) ||
-                           labels.contains(QStringLiteral("Data"),
-                                           Qt::CaseInsensitive);
-      const bool hasSaves = labels.contains(QStringLiteral("存档")) ||
-                            labels.contains(QStringLiteral("Saves"),
-                                            Qt::CaseInsensitive);
-      if (hasData && hasSaves) {
-        tabs = tw;
-        contentsIdx = tw->insertTab(0, new QWidget(tw), QStringLiteral("内容"));
-        tabs->setCurrentIndex(contentsIdx);
-        logLine(QStringLiteral("ui: created Contents tab ptr=%1")
-                    .arg(reinterpret_cast<quintptr>(tabs)));
-        break;
-      }
+    const bool hasData = labels.contains(QStringLiteral("数据")) ||
+                         labels.contains(QStringLiteral("Data"),
+                                         Qt::CaseInsensitive);
+    const bool hasSaves = labels.contains(QStringLiteral("存档")) ||
+                          labels.contains(QStringLiteral("Saves"),
+                                          Qt::CaseInsensitive);
+    if (hasData && hasSaves) {
+      tabs = tw;
+      break;
     }
   }
   if (!tabs) {
     logLine(QStringLiteral("ui: visible right QTabWidget not ready"));
     return;
   }
+  // 不依赖 MO2 各实例/主题下「内容」页是否存在或会不会被 MO2 延迟移除：
+  // 始终在右侧可见标签栏自建并置顶「内容」页，再覆盖忍者列表。
+  for (int i = tabs->count() - 1; i >= 0; --i) {
+    const QString label = tabs->tabText(i).trimmed();
+    if (label == QStringLiteral("内容") ||
+        label.compare(QStringLiteral("Contents"), Qt::CaseInsensitive) == 0) {
+      QWidget* old = tabs->widget(i);
+      tabs->removeTab(i);
+      if (old) old->deleteLater();
+    }
+  }
+  contentsIdx = tabs->insertTab(0, new QWidget(tabs), QStringLiteral("内容"));
+  tabs->setCurrentIndex(contentsIdx);
+  logLine(QStringLiteral("ui: created Contents tab ptr=%1")
+              .arg(reinterpret_cast<quintptr>(tabs)));
 
   // 直接在「内容」页原控件上覆盖面板：MO2 会在选模组时重新 raise
   // 自己的 ModInfo 控件，removeTab/insertTab 会被它盖住；覆盖 + 定期 raise 最稳。
@@ -519,6 +511,16 @@ void NscInstaller::attachRightGallery(QMainWindow* window)
 void NscInstaller::syncContentsOverlay()
 {
   if (!m_contentsHost || !m_contentsPanel) return;
+  // MO2 在部分实例会重建右侧标签栏；宿主被摘掉时重新挂接，避免只认旧实例。
+  QTabWidget* owner = qobject_cast<QTabWidget*>(m_contentsHost->parentWidget());
+  if (!owner || owner->indexOf(m_contentsHost) < 0) {
+    logLine(QStringLiteral("ui: Contents host detached, re-attaching"));
+    m_contentsPanel->deleteLater();
+    m_contentsPanel = nullptr;
+    m_contentsHost = nullptr;
+    attachRightGallery(m_mainWindow);
+    return;
+  }
   m_contentsPanel->setGeometry(m_contentsHost->rect());
   for (QObject* child : m_contentsHost->children()) {
     if (auto* w = qobject_cast<QWidget*>(child); w && w != m_contentsPanel) {
