@@ -313,7 +313,7 @@ bool NscInstaller::init(MOBase::IOrganizer* organizer)
   // 注意：init() 阶段 managedGame() 可能尚未就绪（实测为 nullptr），
   // 游戏隔离判据必须推迟到 UI 就绪 / 定时器回调里执行，不能在这里提前 return。
   m_Organizer->onUserInterfaceInitialized([this](QMainWindow* window) {
-    attachRightGallery(window);
+    attachContentsPanel(window);
     ensureDescriptorsNow();
   });
   const auto refreshAll = [this]() {
@@ -371,7 +371,7 @@ QString resolveModName(MOBase::IOrganizer* organizer, const QString& display)
 
 }  // namespace
 
-void NscInstaller::attachRightGallery(QMainWindow* window)
+void NscInstaller::attachContentsPanel(QMainWindow* window)
 {
   // onUserInterfaceInitialized 可能在插件 init() 之前就已经触发过，
   // 导致回调永不调用；此时从顶层窗口里反查 MO2 主窗口。
@@ -538,7 +538,7 @@ void NscInstaller::ensureDescriptorsNow()
     return;
   }
   if (!m_contentsPanel) {
-    attachRightGallery(m_mainWindow);
+    attachContentsPanel(m_mainWindow);
   } else {
     syncContentsOverlay();
   }
@@ -581,9 +581,9 @@ QString NscInstaller::author() const
 QString NscInstaller::description() const
 {
   return QStringLiteral(
-      "Install NSC/ENSC mods for NARUTO X BORUTO (Storm Connections): flatten "
-      "NSC workspace layouts, decrypt encrypted NUCC payloads, and merge global "
-      "parameter tables. Only active for NSC game instances.");
+      "Install NSC/NS4 mods: unpack, normalize layout, decrypt NUCC payloads, "
+      "compile via NscCompiler.exe before launch, and show the editor-order "
+      "ninja roster in the Contents tab. Only active for NSC / NS4 instances.");
 }
 
 MOBase::VersionInfo NscInstaller::version() const
@@ -593,17 +593,7 @@ MOBase::VersionInfo NscInstaller::version() const
 
 QList<MOBase::PluginSetting> NscInstaller::settings() const
 {
-  return {
-      MOBase::PluginSetting(QStringLiteral("pythonPath"),
-                            QStringLiteral("Path to the python interpreter used to "
-                                          "run the unpack/compile scripts (empty = "
-                                          "auto-detect from PATH)."),
-                            QStringLiteral("")),
-      MOBase::PluginSetting(
-          QStringLiteral("toolchainDir"),
-          QStringLiteral("Directory containing nsc_unpack.py and "
-                        "nsc_to_datawin32.py (empty = auto-detect)."),
-          QStringLiteral(""))};
+  return {};
 }
 
 unsigned int NscInstaller::priority() const
@@ -748,11 +738,6 @@ MOBase::IPluginInstaller::EInstallResult NscInstaller::install(
     logLine(QStringLiteral("  metadata: ") + a);
   }
 
-  // 安装时即编译：把需要编译的 mod 就地编译成「成品」——
-  //   合并后的整表 + 该 mod 自己的资产，按 data_win32 相对布局铺好。
-  //   这个 mod 在 MO2 里就是成品，启用即可玩；不做全局合并包，也不禁用源 mod。
-  compileModInPlace(modDir);
-
   // 刷新 mod 列表，让新解包出来的文件立即可见。
   m_Organizer->refresh(false);
   return MOBase::IPluginInstaller::RESULT_SUCCESS;
@@ -829,14 +814,6 @@ void NscInstaller::onInstallationEnd(MOBase::IPluginInstaller::EInstallResult re
     logLine(QStringLiteral("  gallery: ") + a);
   }
 
-  compileModInPlace(modDir);
-}
-
-bool NscInstaller::compileModInPlace(const QString& modDir)
-{
-  // VFS 直读散文件，不再编译 CPK / 不再拉 Python 子进程。
-  Q_UNUSED(modDir);
-  return true;
 }
 
 void NscInstaller::preparePayload(const QString& modDir, const QString& label)
@@ -1124,62 +1101,12 @@ bool NscInstaller::runCompileBeforeRun()
   }
 
   // ---- ADD 目录不进 VFS：由 MO2 实例 ini 的 [VFSContentLayout] skip_dirs 负责 ----
-  // 用户硬性要求：ADD 类型 NSC 模组（含 character_config.ini/model_config.ini 的）
-  // 在 MO2 里只作为「编译目标标记」启用；其 Characters/Resources/Screenshots/Stages
-  // 四目录绝不能被 VFS 散铺进 data_win32，只读编译产物 CPK。
-  // 已废弃 4.8.3 的 shadowCompiledWorkspace 改名方案（用户明确不要 shadowed），
-  // 改由 skip_dirs="Characters;Resources;Screenshots;Stages" 在 VFS 层硬性排除。
+  // ADD 类型 NSC 模组（含 character_config.ini/model_config.ini）在 MO2 里只作为
+  // 「编译目标标记」启用；其 Characters/Resources/Screenshots/Stages 四目录由
+  // skip_dirs="Characters;Resources;Screenshots;Stages" 在 VFS 层硬性排除。
 
   logLine(QStringLiteral("before-run: finished (NSC native compile via exe)"));
   return true;
-}
-
-void NscInstaller::shadowCompiledWorkspace()
-{
-  const QString base = m_Organizer->basePath();
-  const QString profile = m_Organizer->profileName();
-  int shadowed = 0;
-
-  // 只处理启用且参与编译的 ADD（character_config.ini / model_config.ini），与 exe 判据一致。
-  for (const QString& name : nsc::Prepare::enabledMods(base, profile)) {
-    const QString modDir = base + QStringLiteral("/mods/") + name;
-    if (!QFileInfo(modDir).isDir()) {
-      continue;
-    }
-    QDirIterator cfg(modDir,
-                     QStringList{QStringLiteral("character_config.ini"),
-                                 QStringLiteral("model_config.ini")},
-                     QDir::Files, QDirIterator::Subdirectories);
-    if (!cfg.hasNext()) {
-      continue;  // 纯散铺模组：data 是资产，不能遮蔽
-    }
-
-    for (const QString& top : {QStringLiteral("Characters"), QStringLiteral("Models")}) {
-      QDir root(modDir + QLatin1Char('/') + top);
-      if (!root.exists()) {
-        continue;
-      }
-      for (const QFileInfo& idDir :
-           root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
-        const QString dataDir = idDir.absoluteFilePath() + QStringLiteral("/data");
-        if (!QFileInfo(dataDir).isDir()) {
-          continue;
-        }
-        const QString shadow = dataDir + QStringLiteral(".nsc_shadowed");
-        if (QFileInfo(shadow).exists()) {
-          continue;  // 已遮蔽，幂等
-        }
-        if (QDir().rename(dataDir, shadow)) {
-          ++shadowed;
-          logLine(QStringLiteral("  shadow: %1/%2/%3/data -> .nsc_shadowed")
-                      .arg(name, top, idDir.fileName()));
-        } else {
-          logLine(QStringLiteral("  shadow FAIL: ") + dataDir);
-        }
-      }
-    }
-  }
-  logLine(QStringLiteral("  step2.9 shadowCompiledWorkspace: %1 dir(s)").arg(shadowed));
 }
 
 QString NscInstaller::gameRootPath() const

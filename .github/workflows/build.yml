@@ -98,17 +98,13 @@ jobs:
           $dll = Get-ChildItem -Recurse build -Filter nsc_plugin.dll | Select-Object -First 1
           if (-not $dll) { throw "nsc_plugin.dll not found after build" }
           Copy-Item $dll.FullName  deploy/nsc_plugin.dll
-          $roster = Get-ChildItem -Recurse build -Filter nsc_roster.dll | Select-Object -First 1
-          if ($roster) { Copy-Item $roster.FullName deploy/nsc_roster.dll }
           Get-ChildItem deploy
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: nsc_plugin
-          path: |
-            deploy/nsc_plugin.dll
-            deploy/nsc_roster.dll
+          path: deploy/nsc_plugin.dll
 
       # 公开 release 资产 = 无需 token 的下载通道（本机部署脚本用这个）。
       - name: Publish to ci-latest release
@@ -123,7 +119,4 @@ jobs:
             gh release create $tag --title "CI latest build" --notes "Automated build of nsc_plugin.dll (${{ github.sha }})"
           }
           gh release upload $tag deploy/nsc_plugin.dll --clobber
-          if (Test-Path deploy/nsc_roster.dll) {
-            gh release upload $tag deploy/nsc_roster.dll --clobber
-          }
           Write-Host "published to release $tag"

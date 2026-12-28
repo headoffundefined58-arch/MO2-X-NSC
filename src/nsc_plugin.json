@@ -2,7 +2,7 @@
   "name": "NSC Installer & Compiler",
   "author": "Icarus",
   "version": "4.8.6",
-  "description": "Install NSC mods and delegate compilation to NSC native compiler via MO2-root NscCompiler.exe (identical algorithm/speed to NSC Manager, no GUI). Blocks game launch on compile failure. Only active for NSC game instances.",
+  "description": "Install NSC/NS4 mods, compile via MO2-root NscCompiler.exe before launch, and show the editor-order ninja roster in the Contents tab. Only active for NSC / NS4 game instances.",
   "type": "installer",
   "enabled": true
 }
